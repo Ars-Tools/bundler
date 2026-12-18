@@ -1,0 +1,33 @@
+{
+  "originHash" : "a353c4ff0df3f5080136db4e9045644932978b24aa137d9bba5aac8f029ba69b",
+  "pins" : [
+    {
+      "identity" : "bundler",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Ars-Tools/bundler.git",
+      "state" : {
+        "branch" : "release",
+        "revision" : "f6ae07ac333dd47820c30875ae68aab88759cb8b"
+      }
+    },
+    {
+      "identity" : "swift-argument-parser",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-argument-parser.git",
+      "state" : {
+        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
+        "version" : "1.8.2"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax.git",
+      "state" : {
+        "revision" : "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf",
+        "version" : "604.0.0"
+      }
+    }
+  ],
+  "version" : 3
+}

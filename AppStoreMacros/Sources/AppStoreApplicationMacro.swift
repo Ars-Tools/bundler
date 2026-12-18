@@ -1,0 +1,259 @@
+import SwiftDiagnostics
+import SwiftSyntax
+import SwiftSyntaxBuilder
+import SwiftSyntaxMacros
+
+public struct AppStoreApplicationMacro: MemberMacro, ExtensionMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingMembersOf declaration: some DeclGroupSyntax,
+        conformingTo protocols: [TypeSyntax],
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        guard
+            declaration.is(StructDeclSyntax.self)
+                || declaration.is(EnumDeclSyntax.self)
+                || declaration.is(ClassDeclSyntax.self)
+        else {
+            throw DiagnosticsError(diagnostics: [
+                Diagnostic(
+                    node: Syntax(node),
+                    message: AppStoreMacroDiagnostic(
+                        message: "@AppStoreApplication can only be attached to a struct, enum, or class.",
+                        id: "invalid_attached_declaration"
+                    )
+                )
+            ])
+        }
+
+        guard case .argumentList(let arguments) = node.arguments else {
+            throw DiagnosticsError(diagnostics: [
+                Diagnostic(
+                    node: Syntax(node),
+                    message: AppStoreMacroDiagnostic(
+                        message: "@AppStoreApplication requires arguments (bundleID:version:build:...).",
+                        id: "missing_macro_arguments"
+                    )
+                )
+            ])
+        }
+
+        var argMap: [String: ExprSyntax] = [:]
+        for arg in arguments {
+            if let label = arg.label?.text {
+                argMap[label] = arg.expression
+            }
+        }
+
+        guard
+            let bundleIDExpr = argMap["bundleID"],
+            let versionExpr = argMap["version"],
+            let buildExpr = argMap["build"]
+        else {
+            throw DiagnosticsError(diagnostics: [
+                Diagnostic(
+                    node: Syntax(node),
+                    message: AppStoreMacroDiagnostic(
+                        message: "@AppStoreApplication requires 'bundleID', 'version', and 'build' arguments.",
+                        id: "missing_required_arguments"
+                    )
+                )
+            ])
+        }
+
+        var diagnostics: [Diagnostic] = []
+
+        let bundleIDMemberExpr: ExprSyntax
+        if let rawBundleID = LiteralExtractor.staticString(from: bundleIDExpr) {
+            if let error = ValidationRules.validateBundleID(rawBundleID) {
+                diagnostics.append(
+                    Diagnostic(
+                        node: Syntax(bundleIDExpr),
+                        message: AppStoreMacroDiagnostic(message: error, id: "invalid_bundle_id")
+                    )
+                )
+            }
+            bundleIDMemberExpr = "BundleIdentifier(unchecked: \(literal: rawBundleID))"
+        } else {
+            diagnostics.append(
+                Diagnostic(
+                    node: Syntax(bundleIDExpr),
+                    message: AppStoreMacroDiagnostic(
+                        message: "'bundleID' in @AppStoreApplication must be a static string literal.",
+                        id: "non_literal_bundle_id"
+                    )
+                )
+            )
+            bundleIDMemberExpr = "BundleIdentifier(unchecked: \"\")"
+        }
+
+        let versionMemberExpr: ExprSyntax
+        if let rawVersion = LiteralExtractor.staticString(from: versionExpr),
+            let rawBuild = LiteralExtractor.staticString(from: buildExpr)
+        {
+            if let error = ValidationRules.validateShortVersion(rawVersion) {
+                diagnostics.append(
+                    Diagnostic(
+                        node: Syntax(versionExpr),
+                        message: AppStoreMacroDiagnostic(message: error, id: "invalid_short_version")
+                    )
+                )
+            }
+            if let error = ValidationRules.validateBuildVersion(rawBuild) {
+                diagnostics.append(
+                    Diagnostic(
+                        node: Syntax(buildExpr),
+                        message: AppStoreMacroDiagnostic(message: error, id: "invalid_build_version")
+                    )
+                )
+            }
+            versionMemberExpr =
+                "AppVersion(uncheckedShortVersion: \(literal: rawVersion), buildVersion: \(literal: rawBuild))"
+        } else {
+            diagnostics.append(
+                Diagnostic(
+                    node: Syntax(versionExpr),
+                    message: AppStoreMacroDiagnostic(
+                        message: "'version' and 'build' in @AppStoreApplication must be static string literals.",
+                        id: "non_literal_version"
+                    )
+                )
+            )
+            versionMemberExpr = "AppVersion(uncheckedShortVersion: \"1.0\", buildVersion: \"1\")"
+        }
+
+        let platformExpr: ExprSyntax = argMap["platform"]?.trimmed ?? ".macOS"
+
+        let teamIDMemberExpr: ExprSyntax
+        if let teamExpr = argMap["teamID"], !LiteralExtractor.isNilLiteral(teamExpr) {
+            if let rawTeamID = LiteralExtractor.staticString(from: teamExpr) {
+                if let error = ValidationRules.validateTeamID(rawTeamID) {
+                    diagnostics.append(
+                        Diagnostic(
+                            node: Syntax(teamExpr),
+                            message: AppStoreMacroDiagnostic(message: error, id: "invalid_team_id")
+                        )
+                    )
+                }
+                teamIDMemberExpr = "TeamIdentifier(unchecked: \(literal: rawTeamID))"
+            } else {
+                diagnostics.append(
+                    Diagnostic(
+                        node: Syntax(teamExpr),
+                        message: AppStoreMacroDiagnostic(
+                            message: "'teamID' in @AppStoreApplication must be a static string literal or nil.",
+                            id: "non_literal_team_id"
+                        )
+                    )
+                )
+                teamIDMemberExpr = "nil"
+            }
+        } else {
+            teamIDMemberExpr = "nil"
+        }
+
+        let appleIDMemberExpr: ExprSyntax
+        if let appleExpr = argMap["appleID"], !LiteralExtractor.isNilLiteral(appleExpr) {
+            if let rawAppleID = LiteralExtractor.staticString(from: appleExpr) {
+                if let error = ValidationRules.validateAppleID(rawAppleID) {
+                    diagnostics.append(
+                        Diagnostic(
+                            node: Syntax(appleExpr),
+                            message: AppStoreMacroDiagnostic(message: error, id: "invalid_apple_id")
+                        )
+                    )
+                }
+                appleIDMemberExpr = "\(literal: rawAppleID)"
+            } else {
+                diagnostics.append(
+                    Diagnostic(
+                        node: Syntax(appleExpr),
+                        message: AppStoreMacroDiagnostic(
+                            message: "'appleID' in @AppStoreApplication must be a static string literal or nil.",
+                            id: "non_literal_apple_id"
+                        )
+                    )
+                )
+                appleIDMemberExpr = "nil"
+            }
+        } else {
+            appleIDMemberExpr = "nil"
+        }
+
+        let categoryExpr: ExprSyntax = argMap["category"]?.trimmed ?? "nil"
+        let executableNameExpr: ExprSyntax = argMap["executableName"]?.trimmed ?? "nil"
+        let minimumSystemVersionExpr: ExprSyntax = argMap["minimumSystemVersion"]?.trimmed ?? "nil"
+
+        if !diagnostics.isEmpty {
+            throw DiagnosticsError(diagnostics: diagnostics)
+        }
+
+        let accessPrefix = Self.accessControlPrefix(for: declaration)
+
+        return [
+            "\(raw: accessPrefix)static let bundleIdentifier: BundleIdentifier = \(bundleIDMemberExpr)",
+            "\(raw: accessPrefix)static let version: AppVersion = \(versionMemberExpr)",
+            "\(raw: accessPrefix)static let platform: AppStorePlatform = \(platformExpr)",
+            "\(raw: accessPrefix)static let teamID: TeamIdentifier? = \(teamIDMemberExpr)",
+            "\(raw: accessPrefix)static let appleID: String? = \(appleIDMemberExpr)",
+            "\(raw: accessPrefix)static let category: String? = \(categoryExpr)",
+            "\(raw: accessPrefix)static let executableName: String? = \(executableNameExpr)",
+            "\(raw: accessPrefix)static let minimumSystemVersion: String? = \(minimumSystemVersionExpr)",
+            """
+            \(raw: accessPrefix)static var deploymentDescriptor: AppDeploymentDescriptor {
+                AppDeploymentDescriptor(
+                    bundleIdentifier: bundleIdentifier,
+                    version: version,
+                    platform: platform,
+                    teamID: teamID,
+                    appleID: appleID,
+                    category: category,
+                    executableName: executableName,
+                    minimumSystemVersion: minimumSystemVersion
+                )
+            }
+            """,
+        ]
+    }
+
+    public static func expansion(
+        of node: AttributeSyntax,
+        attachedTo declaration: some DeclGroupSyntax,
+        providingExtensionsOf type: some TypeSyntaxProtocol,
+        conformingTo protocols: [TypeSyntax],
+        in context: some MacroExpansionContext
+    ) throws -> [ExtensionDeclSyntax] {
+        guard !protocols.isEmpty else {
+            return []
+        }
+        // Suppress extension synthesis if MemberMacro validation fails, avoiding cascading
+        // "does not conform to protocol 'AppStoreApplicationSpec'" compiler errors.
+        guard (try? expansion(
+            of: node,
+            providingMembersOf: declaration,
+            conformingTo: protocols,
+            in: context
+        )) != nil else {
+            return []
+        }
+        let ext: DeclSyntax = "extension \(type.trimmed): AppStoreApplicationSpec {}"
+        guard let extensionDecl = ext.as(ExtensionDeclSyntax.self) else {
+            return []
+        }
+        return [extensionDecl]
+    }
+
+    private static func accessControlPrefix(for declaration: some DeclGroupSyntax) -> String {
+        for modifier in declaration.modifiers {
+            switch modifier.name.tokenKind {
+            case .keyword(.public), .keyword(.open):
+                return "public "
+            case .keyword(.package):
+                return "package "
+            default:
+                continue
+            }
+        }
+        return ""
+    }
+}
