@@ -153,6 +153,8 @@ public struct ReleasePipeline: Sendable {
         case package(path: String)
         /// Existing `.app` bundle on macOS to convert into a signed `.pkg` via `productbuild` before upload.
         case macAppBundle(path: String, installerSigningIdentity: String?)
+        /// Existing `.app` bundle for iOS/tvOS/visionOS (such as from `Ars-Tools/bundler`) to package into `.ipa` before upload.
+        case iosAppBundle(path: String)
         /// Scheme to archive and export/upload via `xcrun xcodebuild`.
         case xcodeScheme(
             scheme: String,
@@ -271,6 +273,35 @@ public struct ReleasePipeline: Sendable {
             }
             let uploadResp = try await altool.uploadPackage(
                 packagePath: pkgPath,
+                metadata: metadata,
+                credentials: request.credentials,
+                wait: request.waitForProcessing
+            )
+            deliveryUUID = uploadResp.deliveryUUID
+
+        case .iosAppBundle(let appPath):
+            let archiveTool = ArchiveTool(executor: executor)
+            if request.writeExportOptionsPlist {
+                try FileManager.default.createDirectory(at: outputDirURL, withIntermediateDirectories: true)
+            }
+            let appName = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent
+            let ipaPath = outputDirURL.appendingPathComponent("\(appName).ipa").path
+            try await archiveTool.createIPA(
+                appBundlePath: appPath,
+                destinationIPAPath: ipaPath
+            )
+            finalArtifactPath = ipaPath
+
+            if request.validateBeforeUpload {
+                _ = try await altool.validateApp(
+                    packagePath: ipaPath,
+                    metadata: metadata,
+                    credentials: request.credentials
+                )
+                validated = true
+            }
+            let uploadResp = try await altool.uploadPackage(
+                packagePath: ipaPath,
                 metadata: metadata,
                 credentials: request.credentials,
                 wait: request.waitForProcessing

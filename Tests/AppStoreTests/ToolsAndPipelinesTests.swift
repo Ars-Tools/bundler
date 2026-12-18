@@ -262,4 +262,69 @@ struct ToolsAndPipelinesTests {
         #expect(recorded[1].arguments.contains("-exportArchive"))
         #expect(recorded[1].arguments.contains("-authenticationKeyID"))
     }
+
+    @Test("ReleasePipeline packages iOS .app bundle into Payload .ipa and BundleMetadataInspector infers platform")
+    func releasePipelineIOSAppBundleAndMetadataInspector() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ios-app-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let iosAppURL = tempDir.appendingPathComponent("Widgets.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: iosAppURL, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleExecutable": "Widgets",
+            "CFBundleIdentifier": "tools.ars.widgets",
+            "CFBundleShortVersionString": "2.0.0",
+            "CFBundleVersion": "7",
+            "CFBundlePackageType": "APPL",
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: iosAppURL.appendingPathComponent("Info.plist"))
+
+        let discovered = try #require(BundleMetadataInspector().inspect(at: iosAppURL))
+        #expect(discovered.bundleIdentifier?.rawValue == "tools.ars.widgets")
+        #expect(discovered.shortVersion == "2.0.0")
+        #expect(discovered.buildVersion == "7")
+        #expect(discovered.inferredPlatform == .iOS)
+
+        let mock = MockCommandExecutor()
+        await mock.when({ $0.arguments.first == "altool" && $0.arguments.contains("--upload-package") }) { inv in
+            CommandResult(
+                exitCode: 0,
+                stdout: #"{"delivery-uuid":"ios-ipa-77","success-message":"Uploaded."}"#,
+                stderr: "",
+                commandLine: inv.redactedCommandLine
+            )
+        }
+
+        let pipeline = ReleasePipeline(executor: mock)
+        let outcome = try await pipeline.run(
+            ReleasePipeline.Request(
+                channel: .testFlight,
+                descriptor: AppDeploymentDescriptor(
+                    bundleIdentifier: try #require(discovered.bundleIdentifier),
+                    version: try AppVersion(shortVersion: "2.0.0", buildVersion: "7"),
+                    platform: .iOS
+                ),
+                source: .iosAppBundle(path: iosAppURL.path),
+                credentials: .apiKey(
+                    keyID: "KEY1234567",
+                    issuerID: "11111111-2222-3333-4444-555555555555",
+                    privateKeyPath: "/keys/AuthKey_KEY1234567.p8"
+                ),
+                outputDirectoryPath: tempDir.path
+            )
+        )
+
+        #expect(outcome.deliveryUUID == "ios-ipa-77")
+        #expect(outcome.artifactPath.hasSuffix("Widgets.ipa"))
+        let recorded = await mock.invocations
+        #expect(recorded.count == 4)
+        #expect(recorded[0].executable == "/usr/bin/ditto")
+        #expect(recorded[1].executable == "/usr/bin/ditto")
+        #expect(recorded[2].arguments.contains("--validate-app"))
+        #expect(recorded[3].arguments.contains("--upload-package"))
+        #expect(recorded[3].arguments.contains("ios"))
+    }
 }

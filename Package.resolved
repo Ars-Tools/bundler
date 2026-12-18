@@ -1,6 +1,15 @@
 {
-  "originHash" : "46c50bc00cf219bc32a37898047d982020f89a8d1f5a80d163ab283a256938da",
+  "originHash" : "a353c4ff0df3f5080136db4e9045644932978b24aa137d9bba5aac8f029ba69b",
   "pins" : [
+    {
+      "identity" : "bundler",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Ars-Tools/bundler.git",
+      "state" : {
+        "branch" : "release",
+        "revision" : "f6ae07ac333dd47820c30875ae68aab88759cb8b"
+      }
+    },
     {
       "identity" : "swift-argument-parser",
       "kind" : "remoteSourceControl",

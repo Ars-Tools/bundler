@@ -106,7 +106,7 @@ public struct ProductBuildTool: Sendable {
     }
 }
 
-/// Wrapper around `/usr/bin/ditto` for creating notarization-ready `.zip` archives of `.app` bundles.
+/// Wrapper around `/usr/bin/ditto` for creating notarization-ready `.zip` archives and iOS `.ipa` archives.
 public struct ArchiveTool: Sendable {
     public let executor: any CommandExecuting
 
@@ -119,6 +119,92 @@ public struct ArchiveTool: Sendable {
         let args = ["-c", "-k", "--sequesterRsrc", "--keepParent", sourceBundlePath, destinationZipPath]
         return try await executor.runChecked(
             CommandInvocation(executable: "/usr/bin/ditto", arguments: args)
+        )
+    }
+
+    /// Packages an iOS/tvOS/visionOS `.app` bundle (such as one produced by `Ars-Tools/bundler`)
+    /// into a standard `Payload/<App>.app` `.ipa` archive using `/usr/bin/ditto`.
+    @discardableResult
+    public func createIPA(
+        appBundlePath: String,
+        destinationIPAPath: String,
+        stagingDirectoryURL: URL? = nil
+    ) async throws -> CommandResult {
+        let appURL = URL(fileURLWithPath: appBundlePath)
+        let stageRoot = stagingDirectoryURL ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("appstorekit-ipa-\(UUID().uuidString)", isDirectory: true)
+        let payloadDir = stageRoot.appendingPathComponent("Payload", isDirectory: true)
+        let payloadApp = payloadDir.appendingPathComponent(appURL.lastPathComponent, isDirectory: true)
+        defer {
+            if stagingDirectoryURL == nil {
+                try? FileManager.default.removeItem(at: stageRoot)
+            }
+        }
+
+        _ = try await executor.runChecked(
+            CommandInvocation(executable: "/usr/bin/ditto", arguments: [appURL.path, payloadApp.path])
+        )
+        return try await executor.runChecked(
+            CommandInvocation(
+                executable: "/usr/bin/ditto",
+                arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", payloadDir.path, destinationIPAPath]
+            )
+        )
+    }
+}
+
+/// Reads `Info.plist` metadata from existing `.app` bundles or `Ars-Tools/bundler` target directories.
+public struct BundleMetadataInspector: Sendable {
+    public struct DiscoveredMetadata: Hashable, Sendable {
+        public var bundleIdentifier: BundleIdentifier?
+        public var executableName: String?
+        public var shortVersion: String?
+        public var buildVersion: String?
+        public var category: String?
+        public var minimumSystemVersion: String?
+        public var inferredPlatform: AppStorePlatform?
+    }
+
+    public init() {}
+
+    /// Inspects `<App>.app/Contents/Info.plist` (macOS) or `<App>.app/Info.plist` (iOS/tvOS/visionOS),
+    /// or a direct `Info.plist` file URL.
+    public func inspect(at url: URL) -> DiscoveredMetadata? {
+        let fm = FileManager.default
+        let macOSPlist = url.appendingPathComponent("Contents/Info.plist")
+        let rootPlist = url.appendingPathComponent("Info.plist")
+
+        let plistURL: URL
+        let inferredPlatform: AppStorePlatform?
+        if url.lastPathComponent.hasSuffix(".plist"), fm.fileExists(atPath: url.path) {
+            plistURL = url
+            inferredPlatform = nil
+        } else if fm.fileExists(atPath: macOSPlist.path) {
+            plistURL = macOSPlist
+            inferredPlatform = .macOS
+        } else if fm.fileExists(atPath: rootPlist.path) {
+            plistURL = rootPlist
+            inferredPlatform = .iOS
+        } else {
+            return nil
+        }
+
+        guard
+            let data = try? Data(contentsOf: plistURL),
+            let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+        else {
+            return nil
+        }
+
+        let bundleID = (dict["CFBundleIdentifier"] as? String).flatMap { try? BundleIdentifier($0) }
+        return DiscoveredMetadata(
+            bundleIdentifier: bundleID,
+            executableName: dict["CFBundleExecutable"] as? String,
+            shortVersion: dict["CFBundleShortVersionString"] as? String,
+            buildVersion: dict["CFBundleVersion"] as? String,
+            category: dict["LSApplicationCategoryType"] as? String,
+            minimumSystemVersion: (dict["LSMinimumSystemVersion"] as? String) ?? (dict["MinimumOSVersion"] as? String),
+            inferredPlatform: inferredPlatform
         )
     }
 }

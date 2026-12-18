@@ -5,10 +5,11 @@ import Foundation
 struct PackageCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "package",
-        abstract: "Assemble macOS .app bundles or Mac App Store .pkg archives from SwiftPM targets.",
+        abstract: "Assemble macOS .app bundles, Mac App Store .pkg archives, or iOS .ipa archives.",
         subcommands: [
             Bundle.self,
             Pkg.self,
+            IPA.self,
         ]
     )
 
@@ -23,6 +24,9 @@ struct PackageCommand: AsyncParsableCommand {
 
         @Option(name: .long, help: "Display/bundle name (defaults to executable filename).")
         var name: String?
+
+        @Option(name: .long, help: "Optional existing Info.plist to inspect for bundle metadata.")
+        var infoPlistPath: String?
 
         @Option(name: .long, help: "Output directory for the generated .app bundle.")
         var outputDir: String = ".build/appstore"
@@ -50,7 +54,11 @@ struct PackageCommand: AsyncParsableCommand {
 
         mutating func run() async throws {
             let config = try execOptions.loadConfiguration()
-            let descriptor = try metadataOptions.resolveDescriptor(configuration: config, teamIDOverride: nil)
+            let descriptor = try metadataOptions.resolveDescriptor(
+                configuration: config,
+                teamIDOverride: nil,
+                artifactPathHint: infoPlistPath
+            )
             let execURL = URL(fileURLWithPath: executable)
             let resolvedAppName = name ?? descriptor.executableName ?? execURL.lastPathComponent
 
@@ -117,7 +125,7 @@ struct PackageCommand: AsyncParsableCommand {
     struct Pkg: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "pkg",
-            abstract: "Build a Mac App Store / TestFlight .pkg archive from a .app bundle via productbuild."
+            abstract: "Build a Mac App Store .pkg archive from a .app bundle via productbuild."
         )
 
         @Option(name: .long, help: "Path to the input .app bundle.")
@@ -148,6 +156,29 @@ struct PackageCommand: AsyncParsableCommand {
             print("Created package: \(pkgPath)")
         }
     }
+
+    struct IPA: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "ipa",
+            abstract: "Package an iOS/tvOS/visionOS .app bundle into a Payload-structured .ipa archive."
+        )
+
+        @Option(name: .long, help: "Path to the input iOS/tvOS/visionOS .app bundle.")
+        var app: String
+
+        @Option(name: .long, help: "Output .ipa file path.")
+        var output: String?
+
+        @OptionGroup var execOptions: GlobalExecutionOptions
+
+        mutating func run() async throws {
+            let appURL = URL(fileURLWithPath: app)
+            let ipaPath = output ?? appURL.deletingPathExtension().appendingPathExtension("ipa").path
+            let archiveTool = ArchiveTool(executor: execOptions.makeExecutor())
+            try await archiveTool.createIPA(appBundlePath: appURL.path, destinationIPAPath: ipaPath)
+            print("Created IPA: \(ipaPath)")
+        }
+    }
 }
 
 struct ValidateCommand: AsyncParsableCommand {
@@ -170,7 +201,8 @@ struct ValidateCommand: AsyncParsableCommand {
         }
         let descriptor = try metadataOptions.resolveDescriptor(
             configuration: config,
-            teamIDOverride: authOptions.teamId
+            teamIDOverride: authOptions.teamId,
+            artifactPathHint: resolvedPath
         )
         let creds = try authOptions.resolveCredentials(
             configuration: config,
@@ -198,59 +230,10 @@ struct ValidateCommand: AsyncParsableCommand {
     }
 }
 
-struct DeploySourceCLIOptions: ParsableArguments {
-    @Option(name: .long, help: "Path to an existing .ipa, .pkg, or macOS .app artifact.")
-    var artifact: String?
-
-    @Option(name: .long, help: "Xcode / SwiftPM scheme to archive and export via xcodebuild.")
-    var scheme: String?
-
-    @Option(name: .long, help: "Optional .xcworkspace path when archiving a scheme.")
-    var workspace: String?
-
-    @Option(name: .long, help: "Optional .xcodeproj path when archiving a scheme.")
-    var project: String?
-
-    @Option(name: .long, help: "Installer certificate identity when packaging a macOS .app into .pkg.")
-    var installerIdentity: String?
-
-    @Option(name: .long, help: "Output/scratch directory for archives and ExportOptions.plist.")
-    var outputDir: String?
-
-    @Flag(name: .long, help: "Skip pre-upload validation ('altool --validate-app').")
-    var skipValidation: Bool = false
-
-    @Flag(name: .long, help: "Wait until App Store Connect finishes build import processing.")
-    var wait: Bool = false
-
-    func resolveSource(configuration: AppStoreConfiguration?) throws -> ReleasePipeline.Source {
-        if let artifactPath = artifact ?? configuration?.artifactPath {
-            let ext = URL(fileURLWithPath: artifactPath).pathExtension.lowercased()
-            if ext == "app" {
-                return .macAppBundle(
-                    path: artifactPath,
-                    installerSigningIdentity: installerIdentity ?? configuration?.signing?.installerIdentity
-                )
-            }
-            return .package(path: artifactPath)
-        }
-        if let resolvedScheme = scheme ?? configuration?.scheme {
-            return .xcodeScheme(
-                scheme: resolvedScheme,
-                workspacePath: workspace ?? configuration?.workspacePath,
-                projectPath: project ?? configuration?.projectPath
-            )
-        }
-        throw ValidationError(
-            "Specify --artifact (<path>.ipa/.pkg/.app) or --scheme <SchemeName>, or configure 'artifactPath'/'scheme' in appstore.json."
-        )
-    }
-}
-
-struct TestFlightCommand: AsyncParsableCommand {
+struct UploadCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "testflight",
-        abstract: "Validate and deploy a build to TestFlight via App Store Connect."
+        commandName: "upload",
+        abstract: "Validate and upload an App Store release artifact or scheme to App Store Connect."
     )
 
     @OptionGroup var sourceOptions: DeploySourceCLIOptions
@@ -258,19 +241,17 @@ struct TestFlightCommand: AsyncParsableCommand {
     @OptionGroup var authOptions: AuthCLIOptions
     @OptionGroup var execOptions: GlobalExecutionOptions
 
-    @Flag(name: .long, help: "Restrict build to internal TestFlight testers only (when exporting via xcodebuild).")
-    var internalOnly: Bool = false
-
-    @Option(name: .long, help: "Optional folder of localized TestFlight 'What to Test' text files.")
-    var betaText: String?
+    @Option(name: .long, help: "Optional folder of localized App Store release metadata text.")
+    var appStoreText: String?
 
     mutating func run() async throws {
         let config = try execOptions.loadConfiguration()
         let descriptor = try metadataOptions.resolveDescriptor(
             configuration: config,
-            teamIDOverride: authOptions.teamId
+            teamIDOverride: authOptions.teamId,
+            artifactPathHint: sourceOptions.artifact ?? config?.artifactPath
         )
-        let source = try sourceOptions.resolveSource(configuration: config)
+        let source = try sourceOptions.resolveSource(configuration: config, platform: descriptor.platform)
         let creds = try authOptions.resolveCredentials(
             configuration: config,
             preferALToolCompatible: true,
@@ -281,14 +262,13 @@ struct TestFlightCommand: AsyncParsableCommand {
         let pipeline = ReleasePipeline(executor: execOptions.makeExecutor())
         let outcome = try await pipeline.run(
             ReleasePipeline.Request(
-                channel: .testFlight,
+                channel: .appStore,
                 descriptor: descriptor,
                 source: source,
                 credentials: creds,
                 validateBeforeUpload: !sourceOptions.skipValidation,
                 waitForProcessing: sourceOptions.wait,
-                testFlightInternalOnly: internalOnly,
-                betaTextDirectoryPath: betaText,
+                appStoreTextDirectoryPath: appStoreText,
                 outputDirectoryPath: outputDir,
                 writeExportOptionsPlist: !execOptions.dryRun
             )
@@ -301,7 +281,7 @@ struct TestFlightCommand: AsyncParsableCommand {
                 var deliveryUUID: String?
                 var validated: Bool
                 var uploaded: Bool
-                var syncedBetaText: Bool
+                var syncedAppStoreText: Bool
             }
             try emitJSON(
                 Output(
@@ -310,11 +290,11 @@ struct TestFlightCommand: AsyncParsableCommand {
                     deliveryUUID: outcome.deliveryUUID,
                     validated: outcome.validated,
                     uploaded: outcome.uploaded,
-                    syncedBetaText: outcome.syncedText
+                    syncedAppStoreText: outcome.syncedText
                 )
             )
         } else {
-            print("Uploaded TestFlight build from: \(outcome.artifactPath)")
+            print("Uploaded App Store release from: \(outcome.artifactPath)")
             if let uuid = outcome.deliveryUUID {
                 print("Delivery UUID: \(uuid)")
             }
@@ -322,140 +302,165 @@ struct TestFlightCommand: AsyncParsableCommand {
     }
 }
 
-struct ReleaseCommand: AsyncParsableCommand {
+struct StatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "release",
-        abstract: "Validate and upload an App Store release build or check delivery status.",
-        subcommands: [
-            Upload.self,
-            Status.self,
-        ],
-        defaultSubcommand: Upload.self
+        commandName: "status",
+        abstract: "Check App Store Connect build delivery status via xcrun altool --build-status."
     )
 
-    struct Upload: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "upload",
-            abstract: "Validate and upload a release artifact or scheme to App Store Connect."
+    @Argument(help: "Delivery UUID returned from package upload.")
+    var deliveryID: String
+
+    @Flag(name: .long, help: "Poll until build processing completes.")
+    var wait: Bool = false
+
+    @OptionGroup var metadataOptions: AppMetadataCLIOptions
+    @OptionGroup var authOptions: AuthCLIOptions
+    @OptionGroup var execOptions: GlobalExecutionOptions
+
+    mutating func run() async throws {
+        let config = try execOptions.loadConfiguration()
+        let creds = try authOptions.resolveCredentials(
+            configuration: config,
+            preferALToolCompatible: true,
+            dryRunFallback: execOptions.dryRun
         )
-
-        @OptionGroup var sourceOptions: DeploySourceCLIOptions
-        @OptionGroup var metadataOptions: AppMetadataCLIOptions
-        @OptionGroup var authOptions: AuthCLIOptions
-        @OptionGroup var execOptions: GlobalExecutionOptions
-
-        @Option(name: .long, help: "Optional folder of localized App Store release metadata text.")
-        var appStoreText: String?
-
-        mutating func run() async throws {
-            let config = try execOptions.loadConfiguration()
-            let descriptor = try metadataOptions.resolveDescriptor(
-                configuration: config,
-                teamIDOverride: authOptions.teamId
-            )
-            let source = try sourceOptions.resolveSource(configuration: config)
-            let creds = try authOptions.resolveCredentials(
-                configuration: config,
-                preferALToolCompatible: true,
-                dryRunFallback: execOptions.dryRun
-            )
-            let outputDir = sourceOptions.outputDir ?? config?.outputDirectory ?? ".build/appstore"
-
-            let pipeline = ReleasePipeline(executor: execOptions.makeExecutor())
-            let outcome = try await pipeline.run(
-                ReleasePipeline.Request(
-                    channel: .appStore,
-                    descriptor: descriptor,
-                    source: source,
-                    credentials: creds,
-                    validateBeforeUpload: !sourceOptions.skipValidation,
-                    waitForProcessing: sourceOptions.wait,
-                    appStoreTextDirectoryPath: appStoreText,
-                    outputDirectoryPath: outputDir,
-                    writeExportOptionsPlist: !execOptions.dryRun
-                )
-            )
-
-            if execOptions.json {
-                struct Output: Codable {
-                    var channel: String
-                    var artifactPath: String
-                    var deliveryUUID: String?
-                    var validated: Bool
-                    var uploaded: Bool
-                    var syncedAppStoreText: Bool
-                }
-                try emitJSON(
-                    Output(
-                        channel: outcome.channel.rawValue,
-                        artifactPath: outcome.artifactPath,
-                        deliveryUUID: outcome.deliveryUUID,
-                        validated: outcome.validated,
-                        uploaded: outcome.uploaded,
-                        syncedAppStoreText: outcome.syncedText
-                    )
-                )
-            } else {
-                print("Uploaded App Store release from: \(outcome.artifactPath)")
-                if let uuid = outcome.deliveryUUID {
-                    print("Delivery UUID: \(uuid)")
-                }
+        let descriptor = try? metadataOptions.resolveDescriptor(
+            configuration: config,
+            teamIDOverride: authOptions.teamId
+        )
+        let altool = ALTool(executor: execOptions.makeExecutor())
+        let response = try await altool.buildStatus(
+            deliveryID: deliveryID,
+            appleID: descriptor?.appleID,
+            bundleID: descriptor?.bundleIdentifier,
+            version: descriptor?.version,
+            wait: wait,
+            credentials: creds
+        )
+        if execOptions.json {
+            struct Output: Codable {
+                var deliveryID: String
+                var buildStatus: String?
+                var message: String?
             }
+            try emitJSON(
+                Output(
+                    deliveryID: deliveryID,
+                    buildStatus: response.buildStatus,
+                    message: response.successMessage
+                )
+            )
+        } else {
+            print("Delivery \(deliveryID): \(response.buildStatus ?? response.rawOutput)")
         }
     }
+}
 
-    struct Status: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "status",
-            abstract: "Check App Store Connect build delivery status via xcrun altool --build-status."
-        )
+struct DoctorCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "doctor",
+        abstract: "Verify Xcode signing/notarization CLI tools, appstore.json, and credentials."
+    )
 
-        @Argument(help: "Delivery UUID returned from package upload.")
-        var deliveryID: String
+    @OptionGroup var execOptions: GlobalExecutionOptions
 
-        @Flag(name: .long, help: "Poll until build processing completes.")
-        var wait: Bool = false
+    mutating func run() async throws {
+        let doctor = ToolchainDoctor(executor: execOptions.makeExecutor())
+        let report = await doctor.inspect()
+        if execOptions.json {
+            try emitJSON(report)
+            return
+        }
 
-        @OptionGroup var metadataOptions: AppMetadataCLIOptions
-        @OptionGroup var authOptions: AuthCLIOptions
-        @OptionGroup var execOptions: GlobalExecutionOptions
-
-        mutating func run() async throws {
-            let config = try execOptions.loadConfiguration()
-            let creds = try authOptions.resolveCredentials(
-                configuration: config,
-                preferALToolCompatible: true,
-                dryRunFallback: execOptions.dryRun
-            )
-            let descriptor = try? metadataOptions.resolveDescriptor(
-                configuration: config,
-                teamIDOverride: authOptions.teamId
-            )
-            let altool = ALTool(executor: execOptions.makeExecutor())
-            let response = try await altool.buildStatus(
-                deliveryID: deliveryID,
-                appleID: descriptor?.appleID,
-                bundleID: descriptor?.bundleIdentifier,
-                version: descriptor?.version,
-                wait: wait,
-                credentials: creds
-            )
-            if execOptions.json {
-                struct Output: Codable {
-                    var deliveryID: String
-                    var buildStatus: String?
-                    var message: String?
-                }
-                try emitJSON(
-                    Output(
-                        deliveryID: deliveryID,
-                        buildStatus: response.buildStatus,
-                        message: response.successMessage
-                    )
-                )
-            } else {
-                print("Delivery \(deliveryID): \(response.buildStatus ?? response.rawOutput)")
-            }
+        print("Apple Deployment Toolchain Check:")
+        for tool in report.tools {
+            let mark = tool.available ? "[OK]" : "[MISSING]"
+            print("  \(mark) \(tool.name): \(tool.path ?? "not found")")
+        }
+        print("  Configuration (appstore.json): \(report.configurationFound ? "found" : "not present")")
+        if let method = report.credentialMethod {
+            print("  Credentials: detected (\(method))")
+        } else {
+            print("  Credentials: none detected in environment/config")
         }
     }
+}
+
+struct InitConfigCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "init-config",
+        abstract: "Generate a starter appstore.json deployment configuration in the package root."
+    )
+
+    @Option(name: .long, help: "Reverse-DNS bundle identifier.")
+    var bundleId: String = "com.example.app"
+
+    @Option(name: .long, help: "Marketing version string (CFBundleShortVersionString).")
+    var appVersion: String = "1.0.0"
+
+    @Option(name: .long, help: "Build version string (CFBundleVersion).")
+    var buildNumber: String = "1"
+
+    @Option(name: .long, help: "Target platform (macos, ios, appletvos, visionos).")
+    var platform: AppStorePlatform = .macOS
+
+    @Option(name: .long, help: "Optional 10-character Apple Developer Team ID.")
+    var teamId: String?
+
+    @Option(name: .long, help: "Optional numeric App Store Apple ID.")
+    var appleId: String?
+
+    @Option(name: .long, help: "Optional Xcode / SwiftPM scheme name.")
+    var scheme: String?
+
+    @Option(name: .long, help: "Output file path (default: appstore.json).")
+    var output: String = AppStoreConfiguration.defaultFileName
+
+    @Flag(name: .long, help: "Overwrite existing configuration file.")
+    var force: Bool = false
+
+    mutating func run() async throws {
+        let outputURL = URL(fileURLWithPath: output)
+        if FileManager.default.fileExists(atPath: outputURL.path) && !force {
+            throw ValidationError("Configuration already exists at \(output). Pass --force to overwrite.")
+        }
+
+        let descriptor = AppDeploymentDescriptor(
+            bundleIdentifier: try BundleIdentifier(bundleId),
+            version: try AppVersion(shortVersion: appVersion, buildVersion: buildNumber),
+            platform: platform,
+            teamID: try teamId.map { try TeamIdentifier($0) },
+            appleID: appleId
+        )
+        let config = AppStoreConfiguration(
+            app: descriptor,
+            scheme: scheme,
+            outputDirectory: ".build/appstore",
+            signing: AppStoreConfiguration.SigningSettings(hardenedRuntime: true),
+            auth: AppStoreConfiguration.AuthSettings()
+        )
+        try config.write(to: outputURL)
+        print("Wrote configuration to \(outputURL.path)")
+    }
+}
+
+struct StoreCLI: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "Store",
+        abstract: "App Store Connect release, notarization, and signing helper CLI.",
+        version: AppStoreKitInfo.version,
+        subcommands: [
+            UploadCommand.self,
+            ValidateCommand.self,
+            StatusCommand.self,
+            NotarizeCommand.self,
+            StapleCommand.self,
+            SignCommand.self,
+            PackageCommand.self,
+            DoctorCommand.self,
+            InitConfigCommand.self,
+        ],
+        defaultSubcommand: UploadCommand.self
+    )
 }

@@ -1,4 +1,5 @@
 // swift-tools-version: 6.4
+// The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import CompilerPluginSupport
 import PackageDescription
@@ -8,7 +9,7 @@ let sharedSwiftSettings: [SwiftSetting] = [
 ]
 
 let package = Package(
-    name: "AppStore",
+    name: "App",
     platforms: [
         .macOS(.v14),
         .iOS(.v17),
@@ -23,8 +24,12 @@ let package = Package(
             targets: ["AppStoreKit"]
         ),
         .executable(
-            name: "appstore",
-            targets: ["appstore"]
+            name: "Store",
+            targets: ["Store"]
+        ),
+        .executable(
+            name: "TestFlight",
+            targets: ["TestFlight"]
         ),
         .plugin(
             name: "AppStorePlugin",
@@ -44,7 +49,8 @@ let package = Package(
         ),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
+        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.2.0"),
+        .package(url: "https://github.com/Ars-Tools/bundler.git", branch: "release"),
         .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "604.0.0-latest"),
     ],
     targets: [
@@ -57,6 +63,7 @@ let package = Package(
                 .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
                 .product(name: "SwiftDiagnostics", package: "swift-syntax"),
             ],
+            path: .some("AppStoreMacros/Sources"),
             swiftSettings: sharedSwiftSettings
         ),
         .target(
@@ -64,15 +71,25 @@ let package = Package(
             dependencies: [
                 "AppStoreMacros",
             ],
+            path: .some("AppStoreKit/Sources"),
             swiftSettings: sharedSwiftSettings
         ),
         .executableTarget(
-            name: "appstore",
+            name: "Store",
             dependencies: [
                 "AppStoreKit",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
-            path: "Sources/AppStore",
+            path: .some("Store/Sources"),
+            swiftSettings: sharedSwiftSettings
+        ),
+        .executableTarget(
+            name: "TestFlight",
+            dependencies: [
+                "AppStoreKit",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ],
+            path: .some("TestFlight/Sources"),
             swiftSettings: sharedSwiftSettings
         ),
         .plugin(
@@ -92,7 +109,8 @@ let package = Package(
                     ),
                 ]
             ),
-            dependencies: ["appstore"]
+            dependencies: ["Store", "TestFlight"],
+            path: .some("Plugins/AppStorePlugin")
         ),
         .plugin(
             name: "NotarizePlugin",
@@ -111,7 +129,8 @@ let package = Package(
                     ),
                 ]
             ),
-            dependencies: ["appstore"]
+            dependencies: ["Store"],
+            path: .some("Plugins/NotarizePlugin")
         ),
         .plugin(
             name: "DeployTestFlightPlugin",
@@ -130,7 +149,8 @@ let package = Package(
                     ),
                 ]
             ),
-            dependencies: ["appstore"]
+            dependencies: ["TestFlight"],
+            path: .some("Plugins/DeployTestFlightPlugin")
         ),
         .plugin(
             name: "DeployAppStorePlugin",
@@ -149,7 +169,8 @@ let package = Package(
                     ),
                 ]
             ),
-            dependencies: ["appstore"]
+            dependencies: ["Store"],
+            path: .some("Plugins/DeployAppStorePlugin")
         ),
         .testTarget(
             name: "AppStoreTests",
@@ -160,6 +181,7 @@ let package = Package(
                 .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacrosTestSupport", package: "swift-syntax"),
             ],
+            path: .some("Tests/AppStoreTests"),
             swiftSettings: sharedSwiftSettings
         ),
     ]

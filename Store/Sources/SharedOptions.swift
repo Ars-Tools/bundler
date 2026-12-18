@@ -18,7 +18,9 @@ struct GlobalExecutionOptions: ParsableArguments {
     @Flag(name: .long, help: "Emit machine-readable JSON output.")
     var json: Bool = false
 
-    func loadConfiguration(workingDirectoryURL: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)) throws -> AppStoreConfiguration? {
+    func loadConfiguration(
+        workingDirectoryURL: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    ) throws -> AppStoreConfiguration? {
         if let config {
             return try AppStoreConfiguration.load(from: URL(fileURLWithPath: config))
         }
@@ -117,17 +119,25 @@ struct AppMetadataCLIOptions: ParsableArguments {
 
     func resolveDescriptor(
         configuration: AppStoreConfiguration?,
-        teamIDOverride: String?
+        teamIDOverride: String?,
+        artifactPathHint: String? = nil
     ) throws -> AppDeploymentDescriptor {
         let base = configuration?.app
-        guard let rawBundleID = bundleId ?? base?.bundleIdentifier.rawValue else {
+        let discovered = artifactPathHint.flatMap {
+            BundleMetadataInspector().inspect(at: URL(fileURLWithPath: $0))
+        }
+        guard
+            let rawBundleID = bundleId
+                ?? base?.bundleIdentifier.rawValue
+                ?? discovered?.bundleIdentifier?.rawValue
+        else {
             throw AppStoreValidationError.invalidConfiguration(
-                "Missing bundle identifier. Pass --bundle-id or configure 'app.bundleIdentifier' in appstore.json."
+                "Missing bundle identifier. Pass --bundle-id, include Info.plist in the .app bundle, or configure 'app.bundleIdentifier' in appstore.json."
             )
         }
-        let resolvedShort = appVersion ?? base?.version.shortVersion ?? "1.0.0"
-        let resolvedBuild = buildNumber ?? base?.version.buildVersion ?? "1"
-        let resolvedPlatform = platform ?? base?.platform ?? .macOS
+        let resolvedShort = appVersion ?? base?.version.shortVersion ?? discovered?.shortVersion ?? "1.0.0"
+        let resolvedBuild = buildNumber ?? base?.version.buildVersion ?? discovered?.buildVersion ?? "1"
+        let resolvedPlatform = platform ?? base?.platform ?? discovered?.inferredPlatform ?? .macOS
         let resolvedAppleID = appleId ?? base?.appleID
         let resolvedTeam: TeamIdentifier? =
             if let teamIDOverride, !teamIDOverride.isEmpty {
@@ -142,9 +152,64 @@ struct AppMetadataCLIOptions: ParsableArguments {
             platform: resolvedPlatform,
             teamID: resolvedTeam,
             appleID: resolvedAppleID,
-            category: base?.category,
-            executableName: base?.executableName,
-            minimumSystemVersion: base?.minimumSystemVersion
+            category: base?.category ?? discovered?.category,
+            executableName: base?.executableName ?? discovered?.executableName,
+            minimumSystemVersion: base?.minimumSystemVersion ?? discovered?.minimumSystemVersion
+        )
+    }
+}
+
+struct DeploySourceCLIOptions: ParsableArguments {
+    @Option(name: .long, help: "Path to an existing .ipa, .pkg, or .app artifact (macOS or iOS).")
+    var artifact: String?
+
+    @Option(name: .long, help: "Xcode / SwiftPM scheme to archive and export via xcodebuild.")
+    var scheme: String?
+
+    @Option(name: .long, help: "Optional .xcworkspace path when archiving a scheme.")
+    var workspace: String?
+
+    @Option(name: .long, help: "Optional .xcodeproj path when archiving a scheme.")
+    var project: String?
+
+    @Option(name: .long, help: "Installer certificate identity when packaging a macOS .app into .pkg.")
+    var installerIdentity: String?
+
+    @Option(name: .long, help: "Output/scratch directory for archives and ExportOptions.plist.")
+    var outputDir: String?
+
+    @Flag(name: .long, help: "Skip pre-upload validation ('altool --validate-app').")
+    var skipValidation: Bool = false
+
+    @Flag(name: .long, help: "Wait until App Store Connect finishes build import processing.")
+    var wait: Bool = false
+
+    func resolveSource(
+        configuration: AppStoreConfiguration?,
+        platform: AppStorePlatform
+    ) throws -> ReleasePipeline.Source {
+        if let artifactPath = artifact ?? configuration?.artifactPath {
+            let ext = URL(fileURLWithPath: artifactPath).pathExtension.lowercased()
+            if ext == "app" {
+                if platform == .macOS {
+                    return .macAppBundle(
+                        path: artifactPath,
+                        installerSigningIdentity: installerIdentity ?? configuration?.signing?.installerIdentity
+                    )
+                }
+                return .iosAppBundle(path: artifactPath)
+            }
+            return .package(path: artifactPath)
+        }
+        if let resolvedScheme = scheme ?? configuration?.scheme {
+            return .xcodeScheme(
+                scheme: resolvedScheme,
+                workspacePath: workspace ?? configuration?.workspacePath,
+                projectPath: project ?? configuration?.projectPath
+            )
+        }
+        throw ValidationError(
+            "Specify --artifact (<path>.ipa/.pkg/.app) or --scheme <SchemeName>, or configure 'artifactPath'/'scheme' in appstore.json."
         )
     }
 }

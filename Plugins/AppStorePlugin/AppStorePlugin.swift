@@ -4,20 +4,35 @@ import PackagePlugin
 @main
 struct AppStorePlugin: CommandPlugin {
     func performCommand(context: PluginContext, arguments: [String]) async throws {
-        let toolURL = try resolveCLIURL(in: context)
-        let forwarded = arguments.isEmpty ? ["--help"] : arguments
-        try runCLI(
-            executableURL: toolURL,
-            arguments: forwarded,
-            workingDirectoryURL: context.package.directoryURL
-        )
-    }
+        let storeURL = try context.tool(named: "Store").url
+        let testFlightURL = try context.tool(named: "TestFlight").url
 
-    private func resolveCLIURL(in context: PluginContext) throws -> URL {
-        if let tool = try? context.tool(named: "appstore") {
-            return tool.url
+        guard let first = arguments.first else {
+            try runCLI(executableURL: storeURL, arguments: ["--help"], workingDirectoryURL: context.package.directoryURL)
+            return
         }
-        return try context.tool(named: "AppStore").url
+
+        if first == "testflight" {
+            let forwarded = Array(arguments.dropFirst())
+            try runCLI(
+                executableURL: testFlightURL,
+                arguments: forwarded.isEmpty ? ["--help"] : forwarded,
+                workingDirectoryURL: context.package.directoryURL
+            )
+        } else if first == "release" {
+            let forwarded = Array(arguments.dropFirst())
+            try runCLI(
+                executableURL: storeURL,
+                arguments: forwarded.isEmpty ? ["upload", "--help"] : forwarded,
+                workingDirectoryURL: context.package.directoryURL
+            )
+        } else {
+            try runCLI(
+                executableURL: storeURL,
+                arguments: arguments,
+                workingDirectoryURL: context.package.directoryURL
+            )
+        }
     }
 
     private func runCLI(
@@ -32,7 +47,7 @@ struct AppStorePlugin: CommandPlugin {
         try process.run()
         process.waitUntilExit()
         if process.terminationStatus != 0 {
-            Diagnostics.error("appstore command exited with status \(process.terminationStatus).")
+            Diagnostics.error("\(executableURL.lastPathComponent) exited with status \(process.terminationStatus).")
             throw PluginExecutionFailure.nonZeroExit(process.terminationStatus)
         }
     }

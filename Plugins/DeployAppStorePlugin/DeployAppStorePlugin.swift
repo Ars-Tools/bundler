@@ -4,12 +4,12 @@ import PackagePlugin
 @main
 struct DeployAppStorePlugin: CommandPlugin {
     func performCommand(context: PluginContext, arguments: [String]) async throws {
-        let toolURL = try resolveCLIURL(in: context)
+        let toolURL = try context.tool(named: "Store").url
 
         if arguments.contains("--help") || arguments.contains("-h") {
             try runCLI(
                 executableURL: toolURL,
-                arguments: ["release", "upload", "--help"],
+                arguments: ["upload", "--help"],
                 workingDirectoryURL: context.package.directoryURL
             )
             return
@@ -36,7 +36,7 @@ struct DeployAppStorePlugin: CommandPlugin {
             remaining = ["--artifact", appBundleURL.path] + remaining
         }
 
-        var finalArgs = ["release", "upload"] + remaining
+        var finalArgs = ["upload"] + remaining
         if !finalArgs.contains("--output-dir") {
             finalArgs += ["--output-dir", context.pluginWorkDirectoryURL.path]
         }
@@ -85,11 +85,16 @@ struct DeployAppStorePlugin: CommandPlugin {
             "--name", productName,
             "--output-dir", outputDir.path,
         ]
+        if let plistURL = discoverTargetFile(named: "Info.plist", forProduct: productName, in: context.package) {
+            bundleArgs += ["--info-plist-path", plistURL.path]
+        }
         if let signIdentity {
             bundleArgs += ["--sign-identity", signIdentity]
         }
-        if let entitlements {
-            bundleArgs += ["--entitlements", entitlements]
+        if let resolvedEntitlements = entitlements
+            ?? discoverTargetFile(named: "Entitlements.plist", forProduct: productName, in: context.package)?.path
+        {
+            bundleArgs += ["--entitlements", resolvedEntitlements]
         }
         if !resourceBundles.isEmpty {
             bundleArgs.append("--resource-bundles")
@@ -113,11 +118,17 @@ struct DeployAppStorePlugin: CommandPlugin {
         return outputDir.appendingPathComponent("\(productName).app")
     }
 
-    private func resolveCLIURL(in context: PluginContext) throws -> URL {
-        if let tool = try? context.tool(named: "appstore") {
-            return tool.url
+    private func discoverTargetFile(named fileName: String, forProduct productName: String, in package: Package) -> URL? {
+        if let product = package.products.first(where: { $0.name == productName }) {
+            for target in product.targets {
+                let candidate = target.directoryURL.appendingPathComponent(fileName)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    return candidate
+                }
+            }
         }
-        return try context.tool(named: "AppStore").url
+        let rootCandidate = package.directoryURL.appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: rootCandidate.path) ? rootCandidate : nil
     }
 
     private func runCLI(
