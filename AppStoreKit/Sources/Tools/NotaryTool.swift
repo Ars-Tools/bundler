@@ -276,6 +276,11 @@ public struct NotaryTool: Sendable {
                 "--password", password.rawValue,
                 "--team-id", teamID.rawValue,
             ]
+
+        case .xcodeAccount:
+            throw AppStoreValidationError.invalidConfiguration(
+                "Xcode's signed-in account cannot be used with xcrun notarytool. Provide an App Store Connect API key, notarytool keychain profile, or Apple ID credentials."
+            )
         }
     }
 

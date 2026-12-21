@@ -38,10 +38,14 @@ public enum AuthenticationCredentials: Hashable, Sendable {
         providerPublicID: String? = nil
     )
 
+    /// Signing/upload credentials managed by the Apple ID signed into Xcode.
+    /// Usable with `xcodebuild` archive/export flows; not with `notarytool` or `altool`.
+    case xcodeAccount
+
     /// Strings that must be redacted when formatting CLI commands for logs or dry-run output.
     public var sensitiveValues: [String] {
         switch self {
-        case .apiKey, .keychainProfile:
+        case .apiKey, .keychainProfile, .xcodeAccount:
             return []
         case .appleID(_, let password, _, _):
             return password.isReference ? [] : [password.rawValue]

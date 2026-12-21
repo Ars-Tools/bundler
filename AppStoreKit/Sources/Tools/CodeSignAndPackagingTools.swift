@@ -220,8 +220,13 @@ public struct XcodeBuildTool: Sendable {
         public var projectPath: String?
         public var configuration: String
         public var allowProvisioningUpdates: Bool
+        public var developmentTeam: TeamIdentifier?
         public var workingDirectoryPath: String?
+        public var derivedDataPath: String?
+        public var clonedSourcePackagesDirPath: String?
         public var authentication: AuthenticationCredentials?
+        /// Additional `KEY=VALUE` build settings forwarded to `xcodebuild archive`.
+        public var buildSettings: [String: String]
 
         public init(
             scheme: String,
@@ -231,8 +236,12 @@ public struct XcodeBuildTool: Sendable {
             projectPath: String? = nil,
             configuration: String = "Release",
             allowProvisioningUpdates: Bool = true,
+            developmentTeam: TeamIdentifier? = nil,
             workingDirectoryPath: String? = nil,
-            authentication: AuthenticationCredentials? = nil
+            derivedDataPath: String? = nil,
+            clonedSourcePackagesDirPath: String? = nil,
+            authentication: AuthenticationCredentials? = nil,
+            buildSettings: [String: String] = [:]
         ) {
             self.scheme = scheme
             self.archivePath = archivePath
@@ -241,8 +250,12 @@ public struct XcodeBuildTool: Sendable {
             self.projectPath = projectPath
             self.configuration = configuration
             self.allowProvisioningUpdates = allowProvisioningUpdates
+            self.developmentTeam = developmentTeam
             self.workingDirectoryPath = workingDirectoryPath
+            self.derivedDataPath = derivedDataPath
+            self.clonedSourcePackagesDirPath = clonedSourcePackagesDirPath
             self.authentication = authentication
+            self.buildSettings = buildSettings
         }
     }
 
@@ -288,8 +301,20 @@ public struct XcodeBuildTool: Sendable {
             "-destination", request.platform.genericXcodeDestination,
             "-archivePath", request.archivePath,
         ]
+        if let derivedDataPath = request.derivedDataPath, !derivedDataPath.isEmpty {
+            args += ["-derivedDataPath", derivedDataPath]
+        }
+        if let clonedSourcePackagesDirPath = request.clonedSourcePackagesDirPath, !clonedSourcePackagesDirPath.isEmpty {
+            args += ["-clonedSourcePackagesDirPath", clonedSourcePackagesDirPath]
+        }
         if request.allowProvisioningUpdates {
             args.append("-allowProvisioningUpdates")
+        }
+        if let developmentTeam = request.developmentTeam {
+            args.append("DEVELOPMENT_TEAM=\(developmentTeam.rawValue)")
+        }
+        for key in request.buildSettings.keys.sorted() {
+            args.append("\(key)=\(request.buildSettings[key] ?? "")")
         }
         args += xcodeAuthenticationFlags(for: request.authentication)
 

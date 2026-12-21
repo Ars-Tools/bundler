@@ -32,6 +32,10 @@ let package = Package(
             targets: ["TestFlight"]
         ),
         .plugin(
+            name: "Builder",
+            targets: ["Builder"]
+        ),
+        .plugin(
             name: "AppStorePlugin",
             targets: ["AppStorePlugin"]
         ),
@@ -50,7 +54,6 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.2.0"),
-        .package(url: "https://github.com/Ars-Tools/bundler.git", branch: "release"),
         .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "604.0.0-latest"),
     ],
     targets: [
@@ -91,6 +94,16 @@ let package = Package(
             ],
             path: .some("TestFlight/Sources"),
             swiftSettings: sharedSwiftSettings
+        ),
+        .plugin(
+            name: "Builder",
+            capability: .command(
+                intent: .custom(
+                    verb: "build-bundle",
+                    description: "Build macOS apps/bundles and iOS apps with WidgetKit extensions from SwiftPM sources."
+                )
+            ),
+            path: .some("Builder/Sources")
         ),
         .plugin(
             name: "AppStorePlugin",

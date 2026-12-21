@@ -155,6 +155,10 @@ public struct ReleasePipeline: Sendable {
         case macAppBundle(path: String, installerSigningIdentity: String?)
         /// Existing `.app` bundle for iOS/tvOS/visionOS (such as from `Ars-Tools/bundler`) to package into `.ipa` before upload.
         case iosAppBundle(path: String)
+        /// SwiftPM iOS app (optionally with WidgetKit extensions) described by a command plugin manifest.
+        /// Generates a temporary Xcode project, archives it with automatic team signing, exports an `.ipa`,
+        /// then validates/uploads that `.ipa` through `altool`.
+        case swiftPMiOSApp(description: SwiftPMiOSAppDescription)
         /// Scheme to archive and export/upload via `xcrun xcodebuild`.
         case xcodeScheme(
             scheme: String,
@@ -176,6 +180,10 @@ public struct ReleasePipeline: Sendable {
         public var appStoreTextDirectoryPath: String?
         public var outputDirectoryPath: String
         public var writeExportOptionsPlist: Bool
+        /// Explicit `CFBundleShortVersionString` override for `xcodebuild archive` scheme flows.
+        public var marketingVersionOverride: String?
+        /// Explicit `CFBundleVersion` override for `xcodebuild archive` scheme flows.
+        public var buildVersionOverride: String?
 
         public init(
             channel: DistributionChannel,
@@ -188,7 +196,9 @@ public struct ReleasePipeline: Sendable {
             betaTextDirectoryPath: String? = nil,
             appStoreTextDirectoryPath: String? = nil,
             outputDirectoryPath: String = ".build/appstore",
-            writeExportOptionsPlist: Bool = true
+            writeExportOptionsPlist: Bool = true,
+            marketingVersionOverride: String? = nil,
+            buildVersionOverride: String? = nil
         ) {
             self.channel = channel
             self.descriptor = descriptor
@@ -201,6 +211,8 @@ public struct ReleasePipeline: Sendable {
             self.appStoreTextDirectoryPath = appStoreTextDirectoryPath
             self.outputDirectoryPath = outputDirectoryPath
             self.writeExportOptionsPlist = writeExportOptionsPlist
+            self.marketingVersionOverride = marketingVersionOverride
+            self.buildVersionOverride = buildVersionOverride
         }
     }
 
@@ -308,6 +320,109 @@ public struct ReleasePipeline: Sendable {
             )
             deliveryUUID = uploadResp.deliveryUUID
 
+        case .swiftPMiOSApp(let description):
+            guard request.descriptor.platform == .iOS else {
+                throw AppStoreValidationError.invalidConfiguration(
+                    "SwiftPM iOS app signing requires the descriptor platform to be iOS."
+                )
+            }
+            guard let teamID = request.descriptor.teamID else {
+                throw AppStoreValidationError.invalidConfiguration(
+                    "SwiftPM iOS signing requires a 10-character Team ID via --team-id or 'app.teamID' in appstore.json."
+                )
+            }
+            try FileManager.default.createDirectory(at: outputDirURL, withIntermediateDirectories: true)
+            let generated = try SwiftPMiOSProjectGenerator().generate(
+                description: description,
+                outputDirectoryURL: outputDirURL,
+                teamID: teamID,
+                bundleIdentifierOverride: request.descriptor.bundleIdentifier,
+                versionOverride: request.descriptor.version
+            )
+            let archivePath = outputDirURL.appendingPathComponent("\(generated.appName).xcarchive").path
+            if FileManager.default.fileExists(atPath: archivePath) {
+                try FileManager.default.removeItem(atPath: archivePath)
+            }
+            let exportPath = outputDirURL.appendingPathComponent("export-\(UUID().uuidString)").path
+            let exportPlistURL = outputDirURL.appendingPathComponent("ExportOptions.plist")
+
+            var exportOptions = request.descriptor.exportOptions(
+                for: request.channel,
+                destination: .export
+            )
+            if request.channel == .testFlight {
+                exportOptions.testFlightInternalTestingOnly = request.testFlightInternalOnly
+            }
+            if request.writeExportOptionsPlist {
+                try exportOptions.write(to: exportPlistURL)
+            }
+
+            let configuration = description.configuration.lowercased() == "debug" ? "Debug" : "Release"
+            try await xcodeBuild.archive(
+                XcodeBuildTool.ArchiveRequest(
+                    scheme: generated.schemeName,
+                    archivePath: archivePath,
+                    platform: .iOS,
+                    projectPath: generated.projectURL.path,
+                    configuration: configuration,
+                    allowProvisioningUpdates: true,
+                    developmentTeam: teamID,
+                    workingDirectoryPath: description.packageDirectoryPath,
+                    derivedDataPath: outputDirURL.appendingPathComponent("DerivedData", isDirectory: true).path,
+                    clonedSourcePackagesDirPath: outputDirURL.appendingPathComponent("SourcePackages", isDirectory: true).path,
+                    authentication: request.credentials
+                )
+            )
+
+            let exportDirURL = URL(fileURLWithPath: exportPath, isDirectory: true)
+            try FileManager.default.createDirectory(at: exportDirURL, withIntermediateDirectories: true)
+            try await xcodeBuild.exportArchive(
+                XcodeBuildTool.ExportRequest(
+                    archivePath: archivePath,
+                    exportPath: exportPath,
+                    exportOptionsPlistPath: exportPlistURL.path,
+                    allowProvisioningUpdates: true,
+                    authentication: request.credentials
+                )
+            )
+
+            let exportedIPAs = ((try? FileManager.default.contentsOfDirectory(
+                at: exportDirURL,
+                includingPropertiesForKeys: nil
+            )) ?? []).filter { $0.pathExtension.lowercased() == "ipa" }
+            let ipaPath: String
+            if let exported = exportedIPAs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).first {
+                ipaPath = exported.path
+            } else {
+                let expected = outputDirURL.appendingPathComponent("\(generated.appName).ipa").path
+                if FileManager.default.fileExists(atPath: expected) || !request.writeExportOptionsPlist {
+                    ipaPath = expected
+                } else {
+                    throw CommandExecutionError.invalidOutput(
+                        commandLine: "xcodebuild -exportArchive",
+                        detail: "No .ipa archive was exported to \(exportPath).",
+                        rawOutput: ""
+                    )
+                }
+            }
+            finalArtifactPath = ipaPath
+
+            if request.validateBeforeUpload {
+                _ = try await altool.validateApp(
+                    packagePath: ipaPath,
+                    metadata: metadata,
+                    credentials: request.credentials
+                )
+                validated = true
+            }
+            let uploadResp = try await altool.uploadPackage(
+                packagePath: ipaPath,
+                metadata: metadata,
+                credentials: request.credentials,
+                wait: request.waitForProcessing
+            )
+            deliveryUUID = uploadResp.deliveryUUID
+
         case .xcodeScheme(let scheme, let workspacePath, let projectPath, let workingDirectoryPath):
             let archivePath = outputDirURL.appendingPathComponent("\(scheme).xcarchive").path
             let exportPath = outputDirURL.appendingPathComponent("export").path
@@ -331,8 +446,19 @@ public struct ReleasePipeline: Sendable {
                     platform: request.descriptor.platform,
                     workspacePath: workspacePath,
                     projectPath: projectPath,
+                    developmentTeam: request.descriptor.teamID,
                     workingDirectoryPath: workingDirectoryPath,
-                    authentication: request.credentials
+                    authentication: request.credentials,
+                    buildSettings: {
+                        var settings: [String: String] = [:]
+                        if let marketingVersionOverride = request.marketingVersionOverride {
+                            settings["MARKETING_VERSION"] = marketingVersionOverride
+                        }
+                        if let buildVersionOverride = request.buildVersionOverride {
+                            settings["CURRENT_PROJECT_VERSION"] = buildVersionOverride
+                        }
+                        return settings
+                    }()
                 )
             )
             try await xcodeBuild.exportArchive(
@@ -455,6 +581,7 @@ public struct ToolchainDoctor: Sendable {
             case .apiKey: "api-key"
             case .keychainProfile: "keychain-profile"
             case .appleID: "apple-id"
+            case .xcodeAccount: "xcode-account"
             case nil: nil
             }
 

@@ -303,6 +303,11 @@ public struct ALTool: Sendable {
             throw AppStoreValidationError.invalidConfiguration(
                 "Keychain profile '\(name)' is specific to xcrun notarytool. For TestFlight/App Store uploads via xcrun altool, provide an App Store Connect API Key (--key-id / --issuer-id) or Apple ID credentials (--username / --password)."
             )
+
+        case .xcodeAccount:
+            throw AppStoreValidationError.invalidConfiguration(
+                "Xcode's signed-in account cannot be used with xcrun altool. Use an xcodebuild scheme upload or provide an App Store Connect API Key or Apple ID credentials."
+            )
         }
     }
 

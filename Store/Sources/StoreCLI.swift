@@ -246,12 +246,20 @@ struct UploadCommand: AsyncParsableCommand {
 
     mutating func run() async throws {
         let config = try execOptions.loadConfiguration()
+        let manifest = try sourceOptions.swiftpmIosManifest.map {
+            try SwiftPMiOSAppDescription.load(from: URL(fileURLWithPath: $0))
+        }
         let descriptor = try metadataOptions.resolveDescriptor(
             configuration: config,
             teamIDOverride: authOptions.teamId,
-            artifactPathHint: sourceOptions.artifact ?? config?.artifactPath
+            artifactPathHint: sourceOptions.artifact ?? config?.artifactPath ?? manifest?.appTarget?.infoPlistPath,
+            defaultPlatform: manifest == nil ? nil : .iOS
         )
-        let source = try sourceOptions.resolveSource(configuration: config, platform: descriptor.platform)
+        let source = try sourceOptions.resolveSource(
+            configuration: config,
+            platform: descriptor.platform,
+            manifest: manifest
+        )
         let creds = try authOptions.resolveCredentials(
             configuration: config,
             preferALToolCompatible: true,

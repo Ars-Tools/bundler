@@ -1,18 +1,19 @@
 # App (`App.swiftpm`)
 
-Apple の配布・公証ツール群（`xcrun notarytool`・`xcrun stapler`・`xcrun altool`・`xcrun xcodebuild`・`codesign`・`productbuild`・`ditto`）を型安全に呼び出し、`Ars-Tools/bundler`（`build-bundle`）とも連携しながら、他の Swift Package から **SwiftPM 経由で公証（Notarization）・TestFlight デプロイ・App Store リリース** を行うためのライブラリ・マクロ・CLI・SwiftPM コマンドプラグインパッケージです。
+Apple の配布・公証ツール群（`xcrun notarytool`・`xcrun stapler`・`xcrun altool`・`xcrun xcodebuild`・`codesign`・`productbuild`・`ditto`）を型安全に呼び出し、`build-bundle` による macOS / iOS アプリのバンドル生成と、他の Swift Package から **SwiftPM 経由で公証（Notarization）・iOS チーム署名・TestFlight デプロイ・App Store リリース** を行うためのライブラリ・マクロ・CLI・SwiftPM コマンドプラグインパッケージです。
 
 ## 提供プロダクト
 
 | 種別 | プロダクト名 | ターゲットパス | 概要 |
 | --- | --- | --- | --- |
-| Library + Macros | `AppStoreKit` | `AppStoreKit/Sources`, `AppStoreMacros/Sources` | コンパイル時検証マクロ、`xcrun` 各ツールラッパー、`.app` / `Info.plist` 解析、配布パイプライン |
+| Library + Macros | `AppStoreKit` | `AppStoreKit/Sources`, `AppStoreMacros/Sources` | コンパイル時検証マクロ、`xcrun` 各ツールラッパー、`.app` / `Info.plist` 解析、SwiftPM iOS 用 Xcode プロジェクト生成、配布パイプライン |
 | CLI Executable | `Store` | `Store/Sources` | App Store Connect リリースアップロード・公証（Notarization）・Staple・署名・パッケージング CLI |
 | CLI Executable | `TestFlight` | `TestFlight/Sources` | TestFlight 検証・アップロード・ベータテスト文言（What to Test）同期 CLI |
+| Command Plugin | `Builder` (`build-bundle`) | `Builder/Sources` | macOS の `.app` / `.bundle` / ヘルパーや、WidgetKit 拡張を含む iOS アプリを SwiftPM ソースからビルド |
 | Command Plugin | `AppStorePlugin` (`appstore`) | `Plugins/AppStorePlugin` | `swift package appstore <subcommand>` で `Store` / `TestFlight` 各機能を実行する統合プラグイン |
 | Command Plugin | `NotarizePlugin` (`notarize`) | `Plugins/NotarizePlugin` | `.app` / `.pkg` / `.dmg` / `.zip` の公証提出・待機・チケット Staple を行うプラグイン |
-| Command Plugin | `DeployTestFlightPlugin` (`deploy-testflight`) | `Plugins/DeployTestFlightPlugin` | ビルド・`.pkg` / `.ipa` 生成・検証・TestFlight アップロードを行うプラグイン |
-| Command Plugin | `DeployAppStorePlugin` (`deploy-appstore`) | `Plugins/DeployAppStorePlugin` | ビルド・`.pkg` / `.ipa` 生成・検証・App Store Connect アップロードを行うプラグイン |
+| Command Plugin | `DeployTestFlightPlugin` (`deploy-testflight`) | `Plugins/DeployTestFlightPlugin` | ビルド・iOS チーム署名・`.pkg` / `.ipa` 生成・検証・TestFlight アップロードを行うプラグイン |
+| Command Plugin | `DeployAppStorePlugin` (`deploy-appstore`) | `Plugins/DeployAppStorePlugin` | ビルド・iOS チーム署名・`.pkg` / `.ipa` 生成・検証・App Store Connect アップロードを行うプラグイン |
 
 ## 他の Swift Package への導入
 
@@ -26,7 +27,6 @@ let package = Package(
     name: "MyApp",
     platforms: [.macOS(.v14), .iOS(.v17)],
     dependencies: [
-        .package(url: "https://github.com/Ars-Tools/bundler.git", branch: "release"),
         .package(url: "https://example.com/App.swiftpm.git", branch: "main"),
     ],
     targets: [
@@ -66,12 +66,37 @@ let teamID   = #teamID("ABCDE12345")
 let version  = #appVersion("1.2.0", build: "42")
 ```
 
-## `Ars-Tools/bundler` および `Info.plist` との連携
+## `build-bundle` および `Info.plist` との連携
 
-- `Bundler`（`swift package build-bundle`）が出力する macOS `.app`（`Contents/Info.plist`）および iOS `.app`（直下の `Info.plist`）をそのまま `--artifact` に渡せます。
-  - macOS `.app` は `productbuild` で `.pkg` に変換してアップロード（または `ditto` で `.zip` 化して `notarytool` 公証＋`stapler`）します。
-  - iOS / tvOS / visionOS `.app` は `Payload/<App>.app` 構造の `.ipa` を自動生成して `altool --upload-package` へ渡します。
-  - バンドル内の `Info.plist`（または `--product` 指定時のターゲットディレクトリ内 `Info.plist` / `Entitlements.plist`）から `CFBundleIdentifier`・バージョン・プラットフォームを自動抽出するため、重複したフラグ指定は不要です。
+`Ars-Tools/bundler` の `build-bundle` プラグインは本パッケージに統合済みで、別パッケージへの依存は不要です。`Bundler` が出力した既存の macOS `.app`（`Contents/Info.plist`）および iOS `.app`（直下の `Info.plist`）もそのまま `--artifact` に渡せます。
+
+- `swift package build-bundle` で macOS の `.app` / `.bundle` / ヘルパーや、WidgetKit 拡張を含む iOS アプリをビルドできます。
+- macOS `.app` は `productbuild` で `.pkg` に変換してアップロード（または `ditto` で `.zip` 化して `notarytool` 公証＋`stapler`）します。
+- 署名済みの iOS / tvOS / visionOS `.app` は `Payload/<App>.app` 構造の `.ipa` を自動生成して `altool --upload-package` へ渡します。既存 `.app` の `.ipa` 化では再署名しないため、配布用署名は事前に付与してください。
+- バンドル内の `Info.plist`（または `--product` 指定時のターゲットディレクトリ内 `Info.plist` / `Entitlements.plist`）から `CFBundleIdentifier`・バージョン・プラットフォームを自動抽出するため、重複したフラグ指定は不要です。
+
+## SwiftPM だけで iOS チーム署名・TestFlight / App Store 配布
+
+`deploy-testflight` / `deploy-appstore` に `--product` と `--platform ios` を渡すと、SwiftPM のターゲット・依存関係・`Resources` から一時的な Xcode プロジェクトを生成し、Xcode の Automatic signing（`DEVELOPMENT_TEAM` + `-allowProvisioningUpdates`）で `xcodebuild archive` → `xcodebuild -exportArchive` を実行して `.ipa` を作成し、`xcrun altool` で検証・アップロードします。手動で `.xcodeproj` を管理する必要はありません。
+
+```bash
+# 例: WidgetKit 拡張を含む iOS アプリを TestFlight へ
+swift package --disable-sandbox --allow-writing-to-package-directory --allow-network-connections all \
+  deploy-testflight --product MyApp --platform ios \
+  --embed-widget MyWidget --deployment-target 17.0 \
+  --team-id ABCDE12345 --wait
+
+# App Store Connect へアップロード
+swift package --disable-sandbox --allow-writing-to-package-directory --allow-network-connections all \
+  deploy-appstore --product MyApp --platform ios \
+  --embed-widget MyWidget --team-id ABCDE12345 --wait
+```
+
+- 事前にフル Xcode と iOS SDK が必要です。Xcode のビルドサービス・SDK キャッシュへアクセスするため、信頼できるパッケージに対して CLI から実行する場合は `--disable-sandbox` を併用してください。
+- Team ID は `--team-id` または `appstore.json` の `app.teamID` で指定します。App Store Connect API Key（`APPSTORE_KEY_ID` / `APPSTORE_ISSUER_ID` / `APPSTORE_KEY_PATH`）を指定すると、`xcodebuild` のプロビジョニング更新と `altool` の検証・アップロードを同じ認証情報で行えます。Apple ID 認証を使う場合は Xcode にサインイン済みのアカウントが必要です。
+- アプリと拡張はそれぞれ Swift の実行可能プロダクトにし、ターゲットディレクトリに `Info.plist`（必要なら `Entitlements.plist` と `Resources/`）を置きます。アプリの `Info.plist` は `CFBundleExecutable` / `CFBundleIdentifier` / `CFBundlePackageType = APPL`、WidgetKit 拡張はアプリ ID を接頭辞に持つ `CFBundleIdentifier` / `CFBundlePackageType = XPC!` / `NSExtensionPointIdentifier = com.apple.widgetkit-extension` を指定します。
+- `--configuration debug|release`、`--deployment-target`、`--embed-widget`（複数回指定可）、`--internal-only`、`--dry-run` に対応します。`--bundle-id` / `--app-version` / `--build-number`（または `appstore.json`）で上書きした場合、Widget 拡張の Bundle ID 接頭辞とバージョンにも同じ値が反映されます。
+- 依存ライブラリは static / automatic library プロダクトとして公開してください。dynamic framework の埋め込み、エントリターゲットでのビルドプラグイン生成ソース／リソースは未対応です。
 
 ## 認証情報と設定ファイル（`appstore.json`）
 
@@ -91,9 +116,13 @@ swift package appstore doctor
 swift package --allow-writing-to-package-directory --allow-network-connections all \
   notarize --product MyApp --sign-identity "Developer ID Application: Example (ABCDE12345)"
 
-# TestFlight デプロイ（Bundler で生成済みの iOS/macOS .app や .ipa/.pkg、または --product / --scheme）
+# TestFlight デプロイ（署名済み iOS/macOS .app や .ipa/.pkg、または --product / --scheme）
 swift package --allow-writing-to-package-directory --allow-network-connections all \
   deploy-testflight --artifact .build/plugins/Builder/outputs/ios/release/MyApp.app --wait
+
+# SwiftPM ソースから iOS アプリを署名・アーカイブして TestFlight へ
+swift package --disable-sandbox --allow-writing-to-package-directory --allow-network-connections all \
+  deploy-testflight --product MyApp --platform ios --team-id ABCDE12345 --wait
 
 # App Store リリースアップロード
 swift package --allow-writing-to-package-directory --allow-network-connections all \

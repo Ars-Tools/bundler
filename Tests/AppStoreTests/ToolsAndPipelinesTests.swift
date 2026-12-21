@@ -263,6 +263,48 @@ struct ToolsAndPipelinesTests {
         #expect(recorded[1].arguments.contains("-authenticationKeyID"))
     }
 
+    @Test("ReleasePipeline archives Xcode scheme with Xcode-account credentials and version overrides")
+    func releasePipelineXcodeSchemeXcodeAccount() async throws {
+        let mock = MockCommandExecutor()
+        let outDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xcode-account-out-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: outDir) }
+
+        let pipeline = ReleasePipeline(executor: mock)
+        let outcome = try await pipeline.run(
+            ReleasePipeline.Request(
+                channel: .testFlight,
+                descriptor: DemoAppSpec.deploymentDescriptor,
+                source: .xcodeScheme(
+                    scheme: "Display",
+                    workspacePath: "/tmp/Display.swiftpm"
+                ),
+                credentials: .xcodeAccount,
+                testFlightInternalOnly: true,
+                outputDirectoryPath: outDir.path,
+                marketingVersionOverride: "1.0",
+                buildVersionOverride: "15.1"
+            )
+        )
+
+        #expect(outcome.uploaded)
+        let recorded = await mock.invocations
+        #expect(recorded.count == 2)
+        #expect(recorded[0].arguments.contains("MARKETING_VERSION=1.0"))
+        #expect(recorded[0].arguments.contains("CURRENT_PROJECT_VERSION=15.1"))
+        #expect(!recorded[0].arguments.contains("-authenticationKeyID"))
+        #expect(recorded[1].arguments.contains("-exportArchive"))
+        #expect(recorded[1].arguments.contains("-allowProvisioningUpdates"))
+        #expect(!recorded[1].arguments.contains("-authenticationKeyID"))
+
+        let plistData = try Data(contentsOf: outDir.appendingPathComponent("ExportOptions.plist"))
+        let plist = try #require(
+            try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
+        )
+        #expect(plist["destination"] as? String == "upload")
+        #expect(plist["testFlightInternalTestingOnly"] as? Bool == true)
+    }
+
     @Test("ReleasePipeline packages iOS .app bundle into Payload .ipa and BundleMetadataInspector infers platform")
     func releasePipelineIOSAppBundleAndMetadataInspector() async throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -327,4 +369,229 @@ struct ToolsAndPipelinesTests {
         #expect(recorded[3].arguments.contains("--upload-package"))
         #expect(recorded[3].arguments.contains("ios"))
     }
+
+    @Test("SwiftPMiOSProjectGenerator creates an archive-ready project and remaps widget IDs/versions")
+    func swiftPMiOSProjectGeneratorTest() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftpm-ios-generator-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let appDir = tempDir.appendingPathComponent("App/Sources", isDirectory: true)
+        let widgetDir = tempDir.appendingPathComponent("Widget/Sources", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: widgetDir, withIntermediateDirectories: true)
+        let appSource = appDir.appendingPathComponent("App.swift")
+        let widgetSource = widgetDir.appendingPathComponent("Widget.swift")
+        try "import SwiftUI".write(to: appSource, atomically: true, encoding: .utf8)
+        try "import WidgetKit".write(to: widgetSource, atomically: true, encoding: .utf8)
+
+        let appPlist = tempDir.appendingPathComponent("App/Info.plist")
+        let widgetPlist = tempDir.appendingPathComponent("Widget/Info.plist")
+        try makePlist([
+            "CFBundleExecutable": "Sample",
+            "CFBundleIdentifier": "tools.ars.sample",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1",
+        ]).write(to: appPlist)
+        try makePlist([
+            "CFBundleExecutable": "SampleWidget",
+            "CFBundleIdentifier": "tools.ars.sample.widget",
+            "CFBundlePackageType": "XPC!",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1",
+            "NSExtension": ["NSExtensionPointIdentifier": "com.apple.widgetkit-extension"],
+        ]).write(to: widgetPlist)
+
+        let description = SwiftPMiOSAppDescription(
+            packageDirectoryPath: tempDir.path,
+            targets: [
+                SwiftPMiOSAppDescription.Target(
+                    productName: "SampleApp",
+                    moduleName: "Sample",
+                    targetDirectoryPath: appDir.path,
+                    sourceFilePaths: [appSource.path],
+                    infoPlistPath: appPlist.path
+                ),
+                SwiftPMiOSAppDescription.Target(
+                    productName: "SampleWidget",
+                    moduleName: "SampleWidget",
+                    targetDirectoryPath: widgetDir.path,
+                    sourceFilePaths: [widgetSource.path],
+                    infoPlistPath: widgetPlist.path,
+                    isWidget: true
+                ),
+            ]
+        )
+        let generated = try SwiftPMiOSProjectGenerator().generate(
+            description: description,
+            outputDirectoryURL: tempDir.appendingPathComponent("out", isDirectory: true),
+            teamID: try TeamIdentifier("ABCDE12345"),
+            bundleIdentifierOverride: try BundleIdentifier("tools.ars.override"),
+            versionOverride: try AppVersion(shortVersion: "2.0.0", buildVersion: "99")
+        )
+
+        #expect(generated.appName == "Sample")
+        #expect(generated.schemeName == "Bundler")
+        #expect(generated.bundleIdentifiers["SampleApp"] == "tools.ars.override")
+        #expect(generated.bundleIdentifiers["SampleWidget"] == "tools.ars.override.widget")
+
+        let jobDir = generated.projectURL.deletingLastPathComponent()
+        let generatedAppPlist = try loadPlist(jobDir.appendingPathComponent("0-Info.plist"))
+        let generatedWidgetPlist = try loadPlist(jobDir.appendingPathComponent("1-Info.plist"))
+        #expect(generatedAppPlist["CFBundleIdentifier"] as? String == "tools.ars.override")
+        #expect(generatedAppPlist["CFBundleShortVersionString"] as? String == "2.0.0")
+        #expect(generatedAppPlist["CFBundleVersion"] as? String == "99")
+        #expect(generatedWidgetPlist["CFBundleIdentifier"] as? String == "tools.ars.override.widget")
+        #expect(generatedWidgetPlist["CFBundleShortVersionString"] as? String == "2.0.0")
+        #expect(generatedWidgetPlist["CFBundleVersion"] as? String == "99")
+
+        let pbx = try String(
+            contentsOf: generated.projectURL.appendingPathComponent("project.pbxproj"),
+            encoding: .utf8
+        )
+        #expect(pbx.contains("Embed App Extensions"))
+        #expect(pbx.contains("ABCDE12345"))
+    }
+
+    @Test("ReleasePipeline archives SwiftPM iOS app with team signing and uploads exported IPA")
+    func releasePipelineSwiftPMiOSApp() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftpm-ios-pipeline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sourceDir = tempDir.appendingPathComponent("Sources", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        let source = sourceDir.appendingPathComponent("Sample.swift")
+        try "import SwiftUI".write(to: source, atomically: true, encoding: .utf8)
+        let plist = tempDir.appendingPathComponent("Info.plist")
+        try makePlist([
+            "CFBundleExecutable": "Sample",
+            "CFBundleIdentifier": "tools.ars.sample",
+            "CFBundlePackageType": "APPL",
+        ]).write(to: plist)
+
+        let description = SwiftPMiOSAppDescription(
+            packageDirectoryPath: tempDir.path,
+            targets: [
+                SwiftPMiOSAppDescription.Target(
+                    productName: "SampleApp",
+                    moduleName: "Sample",
+                    targetDirectoryPath: sourceDir.path,
+                    sourceFilePaths: [source.path],
+                    infoPlistPath: plist.path
+                )
+            ]
+        )
+        let mock = MockCommandExecutor()
+        await mock.when({ $0.arguments.first == "altool" && $0.arguments.contains("--validate-app") }) { inv in
+            CommandResult(
+                exitCode: 0,
+                stdout: #"{"success-message":"No errors validating archive."}"#,
+                stderr: "",
+                commandLine: inv.redactedCommandLine
+            )
+        }
+        await mock.when({ $0.arguments.first == "altool" && $0.arguments.contains("--upload-package") }) { inv in
+            CommandResult(
+                exitCode: 0,
+                stdout: #"{"delivery-uuid":"ios-tf-uuid-99","success-message":"Uploaded."}"#,
+                stderr: "",
+                commandLine: inv.redactedCommandLine
+            )
+        }
+
+        let outputDir = tempDir.appendingPathComponent("out", isDirectory: true)
+        let pipeline = ReleasePipeline(executor: mock)
+        let outcome = try await pipeline.run(
+            ReleasePipeline.Request(
+                channel: .testFlight,
+                descriptor: AppDeploymentDescriptor(
+                    bundleIdentifier: try BundleIdentifier("tools.ars.sample"),
+                    version: try AppVersion(shortVersion: "1.0.0", buildVersion: "1"),
+                    platform: .iOS,
+                    teamID: try TeamIdentifier("ABCDE12345")
+                ),
+                source: .swiftPMiOSApp(description: description),
+                credentials: .apiKey(
+                    keyID: "KEY1234567",
+                    issuerID: "11111111-2222-3333-4444-555555555555",
+                    privateKeyPath: "/keys/AuthKey_KEY1234567.p8"
+                ),
+                outputDirectoryPath: outputDir.path,
+                writeExportOptionsPlist: false
+            )
+        )
+
+        #expect(outcome.uploaded)
+        #expect(outcome.deliveryUUID == "ios-tf-uuid-99")
+        #expect(outcome.artifactPath.hasSuffix("Sample.ipa"))
+
+        let recorded = await mock.invocations
+        #expect(recorded.count == 4)
+        let archive = recorded[0]
+        #expect(archive.arguments.first == "xcodebuild")
+        #expect(archive.arguments.contains("archive"))
+        #expect(archive.arguments.contains("-project"))
+        #expect(archive.arguments.contains("-allowProvisioningUpdates"))
+        #expect(archive.arguments.contains("DEVELOPMENT_TEAM=ABCDE12345"))
+        #expect(archive.arguments.contains("-derivedDataPath"))
+        #expect(archive.arguments.contains("-clonedSourcePackagesDirPath"))
+        let export = recorded[1]
+        #expect(export.arguments.contains("-exportArchive"))
+        #expect(export.arguments.contains("-allowProvisioningUpdates"))
+        #expect(recorded[2].arguments.contains("--validate-app"))
+        #expect(recorded[3].arguments.contains("--upload-package"))
+        #expect(recorded[3].arguments.contains("ios"))
+    }
+
+    @Test("ReleasePipeline rejects SwiftPM iOS signing without a Team ID")
+    func releasePipelineSwiftPMiOSRequiresTeamID() async throws {
+        let description = SwiftPMiOSAppDescription(
+            packageDirectoryPath: "/tmp/Sample",
+            targets: [
+                SwiftPMiOSAppDescription.Target(
+                    productName: "SampleApp",
+                    moduleName: "Sample",
+                    targetDirectoryPath: "/tmp/Sample",
+                    sourceFilePaths: ["/tmp/Sample/App.swift"],
+                    infoPlistPath: "/tmp/Sample/Info.plist"
+                )
+            ]
+        )
+        let pipeline = ReleasePipeline(executor: MockCommandExecutor())
+        await #expect(throws: AppStoreValidationError.self) {
+            _ = try await pipeline.run(
+                ReleasePipeline.Request(
+                    channel: .testFlight,
+                    descriptor: AppDeploymentDescriptor(
+                        bundleIdentifier: try BundleIdentifier("tools.ars.sample"),
+                        version: try AppVersion(shortVersion: "1.0.0", buildVersion: "1"),
+                        platform: .iOS
+                    ),
+                    source: .swiftPMiOSApp(description: description),
+                    credentials: .apiKey(
+                        keyID: "KEY1234567",
+                        issuerID: "11111111-2222-3333-4444-555555555555",
+                        privateKeyPath: "/keys/AuthKey_KEY1234567.p8"
+                    ),
+                    outputDirectoryPath: "/tmp/appstore-out",
+                    writeExportOptionsPlist: false
+                )
+            )
+        }
+    }
+}
+
+private func makePlist(_ dictionary: [String: Any]) throws -> Data {
+    try PropertyListSerialization.data(fromPropertyList: dictionary, format: .xml, options: 0)
+}
+
+private func loadPlist(_ url: URL) throws -> [String: Any] {
+    let data = try Data(contentsOf: url)
+    return try #require(
+        PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    )
 }
