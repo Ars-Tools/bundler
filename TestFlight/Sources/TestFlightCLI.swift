@@ -109,11 +109,19 @@ struct AppMetadataCLIOptions: ParsableArguments {
         configuration: AppStoreConfiguration?,
         teamIDOverride: String?,
         artifactPathHint: String? = nil,
+        sourceFilesHint: [String] = [],
         defaultPlatform: AppStorePlatform? = nil
     ) throws -> AppDeploymentDescriptor {
-        let base = configuration?.app
-        let discovered = artifactPathHint.flatMap {
-            BundleMetadataInspector().inspect(at: URL(fileURLWithPath: $0))
+        let scannedApp: AppDeploymentDescriptor? = MacroMetadataScanner()
+            .scanFiles(sourceFilesHint)
+            .compactMap {
+                if case .application(let desc, _) = $0 { return desc }
+                return nil
+            }
+            .first
+        let base = configuration?.app ?? scannedApp
+        let discovered = artifactPathHint.flatMap { hint in
+            hint.isEmpty ? nil : BundleMetadataInspector().inspect(at: URL(fileURLWithPath: hint))
         }
         guard
             let rawBundleID = bundleId
@@ -208,7 +216,8 @@ struct DeployCommand: AsyncParsableCommand {
             configuration: config,
             teamIDOverride: authOptions.teamId,
             artifactPathHint: rawArtifact ?? manifest?.appTarget?.infoPlistPath,
-            defaultPlatform: manifest == nil ? nil : .iOS
+            sourceFilesHint: manifest?.appTarget?.sourceFilePaths ?? [],
+            defaultPlatform: manifest?.buildPlatform.appStorePlatform
         )
 
         let source: ReleasePipeline.Source

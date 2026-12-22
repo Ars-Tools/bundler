@@ -100,9 +100,10 @@ let package = Package(
             capability: .command(
                 intent: .custom(
                     verb: "build-bundle",
-                    description: "Build macOS apps/bundles and iOS apps with WidgetKit extensions from SwiftPM sources."
+                    description: "Build macOS/Catalyst/iOS .app, .appex (AUv3/WidgetKit), .bundle/.driver, and .xpc artifacts from SwiftPM sources."
                 )
             ),
+            dependencies: ["Store"],
             path: .some("Builder/Sources")
         ),
         .plugin(

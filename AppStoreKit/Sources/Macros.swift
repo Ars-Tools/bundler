@@ -18,9 +18,9 @@ public macro teamID(_ value: String) -> TeamIdentifier =
 public macro appVersion(_ shortVersion: String, build: String) -> AppVersion =
     #externalMacro(module: "AppStoreMacros", type: "AppVersionMacro")
 
-/// Attaches compile-time validated App Store Connect and TestFlight metadata to a type,
-/// synthesizing static metadata properties, ``AppDeploymentDescriptor``, and conformance
-/// to ``AppStoreApplicationSpec``.
+/// Attaches compile-time validated App Store Connect, TestFlight, and bundle packaging metadata
+/// to an application type, synthesizing static metadata properties, ``AppDeploymentDescriptor``,
+/// and conformance to ``AppStoreApplicationSpec``.
 @attached(
     member,
     names: named(bundleIdentifier),
@@ -31,6 +31,11 @@ public macro appVersion(_ shortVersion: String, build: String) -> AppVersion =
     named(category),
     named(executableName),
     named(minimumSystemVersion),
+    named(displayName),
+    named(appGroups),
+    named(extensions),
+    named(xpcServices),
+    named(helpers),
     named(deploymentDescriptor)
 )
 @attached(extension, conformances: AppStoreApplicationSpec)
@@ -43,5 +48,95 @@ public macro AppStoreApplication(
     appleID: String? = nil,
     category: String? = nil,
     executableName: String? = nil,
-    minimumSystemVersion: String? = nil
+    minimumSystemVersion: String? = nil,
+    displayName: String? = nil,
+    appGroups: [String] = [],
+    extensions: [String] = [],
+    xpcServices: [String] = [],
+    helpers: [String] = []
 ) = #externalMacro(module: "AppStoreMacros", type: "AppStoreApplicationMacro")
+
+/// Attaches compile-time validated Audio Unit v3 (`.appex`) metadata to a principal view controller
+/// or spec type, validating 4-character OSTypes, `auval` manufacturer rules, `"Manufacturer: Name"`
+/// formatting, and App Group identifiers while synthesizing ``AudioUnitExtensionSpec`` conformance.
+@attached(
+    member,
+    names: named(bundleIdentifier),
+    named(version),
+    named(audioUnitDescriptor)
+)
+@attached(extension, conformances: AudioUnitExtensionSpec)
+public macro AudioUnitExtension(
+    bundleID: String,
+    displayName: String,
+    name: String,
+    type: AudioUnitComponentType,
+    subtype: String,
+    manufacturer: String,
+    version: String = "1.0.0",
+    build: String = "1",
+    executableName: String? = nil,
+    principalClass: String? = nil,
+    factoryFunction: String? = nil,
+    description: String? = nil,
+    tags: [String] = ["Instrument"],
+    sandboxSafe: Bool = true,
+    appGroups: [String] = []
+) = #externalMacro(module: "AppStoreMacros", type: "AudioUnitExtensionMacro")
+
+/// Attaches compile-time validated WidgetKit (`.appex`) metadata to a widget entry type.
+@attached(
+    member,
+    names: named(bundleIdentifier),
+    named(version),
+    named(widgetDescriptor)
+)
+@attached(extension, conformances: WidgetExtensionSpec)
+public macro WidgetExtension(
+    bundleID: String,
+    displayName: String? = nil,
+    version: String = "1.0.0",
+    build: String = "1",
+    executableName: String? = nil,
+    appGroups: [String] = []
+) = #externalMacro(module: "AppStoreMacros", type: "WidgetExtensionMacro")
+
+/// Attaches compile-time validated macOS `.xpc` service metadata to a service entry type.
+@attached(
+    member,
+    names: named(bundleIdentifier),
+    named(version),
+    named(xpcServiceDescriptor)
+)
+@attached(extension, conformances: XPCServiceSpec)
+public macro XPCService(
+    bundleID: String,
+    displayName: String? = nil,
+    version: String = "1.0.0",
+    build: String = "1",
+    executableName: String? = nil,
+    serviceType: XPCServiceType = .application,
+    runLoopType: XPCServiceRunLoopType? = nil,
+    joinExistingSession: Bool? = nil,
+    appGroups: [String] = [],
+    sandboxed: Bool = false
+) = #externalMacro(module: "AppStoreMacros", type: "XPCServiceMacro")
+
+/// Attaches compile-time validated macOS `MH_BUNDLE` metadata (`.bundle`, `.driver`, `.plugin`, `.mxo`).
+@attached(
+    member,
+    names: named(bundleIdentifier),
+    named(version),
+    named(loadableBundleDescriptor)
+)
+@attached(extension, conformances: LoadableBundleSpec)
+public macro LoadableBundle(
+    bundleID: String,
+    displayName: String? = nil,
+    version: String = "1.0.0",
+    build: String = "1",
+    executableName: String? = nil,
+    packageType: String = "BNDL",
+    principalClass: String? = nil,
+    xpcServices: [String] = []
+) = #externalMacro(module: "AppStoreMacros", type: "LoadableBundleMacro")

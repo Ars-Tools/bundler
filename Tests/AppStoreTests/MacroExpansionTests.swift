@@ -15,6 +15,22 @@ final class MacroExpansionTests: XCTestCase {
             type: AppStoreApplicationMacro.self,
             conformances: ["AppStoreApplicationSpec"]
         ),
+        "AudioUnitExtension": MacroSpec(
+            type: AudioUnitExtensionMacro.self,
+            conformances: ["AudioUnitExtensionSpec"]
+        ),
+        "WidgetExtension": MacroSpec(
+            type: WidgetExtensionMacro.self,
+            conformances: ["WidgetExtensionSpec"]
+        ),
+        "XPCService": MacroSpec(
+            type: XPCServiceMacro.self,
+            conformances: ["XPCServiceSpec"]
+        ),
+        "LoadableBundle": MacroSpec(
+            type: LoadableBundleMacro.self,
+            conformances: ["LoadableBundleSpec"]
+        ),
     ]
 
     func testValidExpressionMacrosExpandCleanly() {
@@ -168,6 +184,63 @@ final class MacroExpansionTests: XCTestCase {
                     message: "App Store Apple ID 'not-a-number' must contain only digits (e.g. '1234567890').",
                     line: 5,
                     column: 14
+                )
+            ],
+            macroSpecs: macroSpecs
+        )
+    }
+
+    func testAudioUnitExtensionRejectsLowercaseManufacturerAndMissingColon() {
+        assertMacroExpansion(
+            """
+            @AudioUnitExtension(
+                bundleID: "com.ars-tools.Forte.Instrument",
+                displayName: "Forte Instrument",
+                name: "Forte Without Colon",
+                type: .musicDevice,
+                subtype: "frte",
+                manufacturer: "arst"
+            )
+            final class AudioUnitViewController {}
+            """,
+            expandedSource: """
+            final class AudioUnitViewController {}
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "AudioUnit component name 'Forte Without Colon' must follow Apple's 'Manufacturer: Unit Name' colon convention.",
+                    line: 4,
+                    column: 11
+                ),
+                DiagnosticSpec(
+                    message: "AudioUnit manufacturer 'arst' must contain at least one uppercase ASCII letter (A-Z) to pass Apple AU validation (auval).",
+                    line: 7,
+                    column: 19
+                ),
+            ],
+            macroSpecs: macroSpecs
+        )
+    }
+
+    func testAppStoreApplicationRejectsInvalidAppGroupPrefix() {
+        assertMacroExpansion(
+            """
+            @AppStoreApplication(
+                bundleID: "com.ars-tools.Forte",
+                version: "1.0.0",
+                build: "1",
+                appGroups: ["com.ars-tools.Forte"]
+            )
+            struct BadGroupApp {}
+            """,
+            expandedSource: """
+            struct BadGroupApp {}
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "App Group identifier 'com.ars-tools.Forte' must start with 'group.'.",
+                    line: 5,
+                    column: 16
                 )
             ],
             macroSpecs: macroSpecs

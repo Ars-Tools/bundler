@@ -78,6 +78,50 @@ enum ValidationRules {
         }
         return nil
     }
+
+    static func validateFourCharCode(_ value: String, label: String) -> String? {
+        let utf8 = Array(value.utf8)
+        guard utf8.count == 4, utf8.allSatisfy({ (0x20...0x7E).contains($0) }) else {
+            return "AudioUnit \(label) '\(value)' must be exactly 4 printable ASCII characters."
+        }
+        return nil
+    }
+
+    static func validateAudioUnitManufacturer(_ value: String) -> String? {
+        if let err = validateFourCharCode(value, label: "manufacturer") {
+            return err
+        }
+        guard value.contains(where: \.isASCIIUppercaseLetter) else {
+            return "AudioUnit manufacturer '\(value)' must contain at least one uppercase ASCII letter (A-Z) to pass Apple AU validation (auval)."
+        }
+        return nil
+    }
+
+    static func validateAudioUnitComponentName(_ value: String) -> String? {
+        let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard
+            parts.count == 2,
+            parts[0].contains(where: { !$0.isWhitespace }),
+            parts[1].contains(where: { !$0.isWhitespace })
+        else {
+            return "AudioUnit component name '\(value)' must follow Apple's 'Manufacturer: Unit Name' colon convention."
+        }
+        return nil
+    }
+
+    static func validateAppGroup(_ value: String) -> String? {
+        guard value.hasPrefix("group.") else {
+            return "App Group identifier '\(value)' must start with 'group.'."
+        }
+        let suffix = String(value.dropFirst("group.".count))
+        guard !suffix.isEmpty else {
+            return "App Group identifier '\(value)' must include a reverse-DNS suffix after 'group.'."
+        }
+        if let err = validateBundleID(value) {
+            return "Invalid App Group identifier '\(value)': \(err)"
+        }
+        return nil
+    }
 }
 
 extension Character {
@@ -118,5 +162,26 @@ enum LiteralExtractor {
 
     static func isNilLiteral(_ expr: ExprSyntax) -> Bool {
         expr.is(NilLiteralExprSyntax.self)
+    }
+
+    static func staticBool(from expr: ExprSyntax) -> Bool? {
+        guard let boolExpr = expr.as(BooleanLiteralExprSyntax.self) else {
+            return nil
+        }
+        return boolExpr.literal.tokenKind == .keyword(.true)
+    }
+
+    static func staticStringArray(from expr: ExprSyntax) -> [String]? {
+        guard let arrayExpr = expr.as(ArrayExprSyntax.self) else {
+            return nil
+        }
+        var result: [String] = []
+        for elem in arrayExpr.elements {
+            guard let str = staticString(from: elem.expression) else {
+                return nil
+            }
+            result.append(str)
+        }
+        return result
     }
 }

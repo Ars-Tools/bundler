@@ -184,13 +184,58 @@ public struct AppStoreApplicationMacro: MemberMacro, ExtensionMacro {
         let executableNameExpr: ExprSyntax = argMap["executableName"]?.trimmed ?? "nil"
         let minimumSystemVersionExpr: ExprSyntax = argMap["minimumSystemVersion"]?.trimmed ?? "nil"
 
+        let hasExtendedBundleArgs =
+            argMap["displayName"] != nil
+            || argMap["appGroups"] != nil
+            || argMap["extensions"] != nil
+            || argMap["xpcServices"] != nil
+            || argMap["helpers"] != nil
+
+        let displayNameExpr: ExprSyntax = argMap["displayName"]?.trimmed ?? "nil"
+        if let dn = argMap["displayName"], !LiteralExtractor.isNilLiteral(dn), LiteralExtractor.staticString(from: dn) == nil {
+            diagnostics.append(
+                Diagnostic(
+                    node: Syntax(dn),
+                    message: AppStoreMacroDiagnostic(
+                        message: "'displayName' in @AppStoreApplication must be a static string literal or nil.",
+                        id: "non_literal_display_name"
+                    )
+                )
+            )
+        }
+
+        let appGroupsExpr = validateStringArrayArg(
+            argMap["appGroups"],
+            label: "appGroups",
+            elementValidator: ValidationRules.validateAppGroup,
+            diagnostics: &diagnostics
+        )
+        let extensionsExpr = validateStringArrayArg(
+            argMap["extensions"],
+            label: "extensions",
+            elementValidator: { $0.isEmpty ? "Embedded extension name must not be empty." : nil },
+            diagnostics: &diagnostics
+        )
+        let xpcServicesExpr = validateStringArrayArg(
+            argMap["xpcServices"],
+            label: "xpcServices",
+            elementValidator: { $0.isEmpty ? "Embedded XPC service name must not be empty." : nil },
+            diagnostics: &diagnostics
+        )
+        let helpersExpr = validateStringArrayArg(
+            argMap["helpers"],
+            label: "helpers",
+            elementValidator: { $0.isEmpty ? "Embedded helper executable name must not be empty." : nil },
+            diagnostics: &diagnostics
+        )
+
         if !diagnostics.isEmpty {
             throw DiagnosticsError(diagnostics: diagnostics)
         }
 
         let accessPrefix = Self.accessControlPrefix(for: declaration)
 
-        return [
+        var decls: [DeclSyntax] = [
             "\(raw: accessPrefix)static let bundleIdentifier: BundleIdentifier = \(bundleIDMemberExpr)",
             "\(raw: accessPrefix)static let version: AppVersion = \(versionMemberExpr)",
             "\(raw: accessPrefix)static let platform: AppStorePlatform = \(platformExpr)",
@@ -199,21 +244,87 @@ public struct AppStoreApplicationMacro: MemberMacro, ExtensionMacro {
             "\(raw: accessPrefix)static let category: String? = \(categoryExpr)",
             "\(raw: accessPrefix)static let executableName: String? = \(executableNameExpr)",
             "\(raw: accessPrefix)static let minimumSystemVersion: String? = \(minimumSystemVersionExpr)",
-            """
-            \(raw: accessPrefix)static var deploymentDescriptor: AppDeploymentDescriptor {
-                AppDeploymentDescriptor(
-                    bundleIdentifier: bundleIdentifier,
-                    version: version,
-                    platform: platform,
-                    teamID: teamID,
-                    appleID: appleID,
-                    category: category,
-                    executableName: executableName,
-                    minimumSystemVersion: minimumSystemVersion
+        ]
+
+        if hasExtendedBundleArgs {
+            decls += [
+                "\(raw: accessPrefix)static let displayName: String? = \(displayNameExpr)",
+                "\(raw: accessPrefix)static let appGroups: [String] = \(appGroupsExpr)",
+                "\(raw: accessPrefix)static let extensions: [String] = \(extensionsExpr)",
+                "\(raw: accessPrefix)static let xpcServices: [String] = \(xpcServicesExpr)",
+                "\(raw: accessPrefix)static let helpers: [String] = \(helpersExpr)",
+                """
+                \(raw: accessPrefix)static var deploymentDescriptor: AppDeploymentDescriptor {
+                    AppDeploymentDescriptor(
+                        bundleIdentifier: bundleIdentifier,
+                        version: version,
+                        platform: platform,
+                        teamID: teamID,
+                        appleID: appleID,
+                        category: category,
+                        executableName: executableName,
+                        minimumSystemVersion: minimumSystemVersion,
+                        displayName: displayName,
+                        appGroups: appGroups,
+                        extensions: extensions,
+                        xpcServices: xpcServices,
+                        helpers: helpers
+                    )
+                }
+                """,
+            ]
+        } else {
+            decls.append(
+                """
+                \(raw: accessPrefix)static var deploymentDescriptor: AppDeploymentDescriptor {
+                    AppDeploymentDescriptor(
+                        bundleIdentifier: bundleIdentifier,
+                        version: version,
+                        platform: platform,
+                        teamID: teamID,
+                        appleID: appleID,
+                        category: category,
+                        executableName: executableName,
+                        minimumSystemVersion: minimumSystemVersion
+                    )
+                }
+                """
+            )
+        }
+
+        return decls
+    }
+
+    private static func validateStringArrayArg(
+        _ expr: ExprSyntax?,
+        label: String,
+        elementValidator: (String) -> String?,
+        diagnostics: inout [Diagnostic]
+    ) -> ExprSyntax {
+        guard let expr else { return "[]" }
+        guard let values = LiteralExtractor.staticStringArray(from: expr) else {
+            diagnostics.append(
+                Diagnostic(
+                    node: Syntax(expr),
+                    message: AppStoreMacroDiagnostic(
+                        message: "'\(label)' must be an array literal of static string literals.",
+                        id: "non_literal_\(label)"
+                    )
+                )
+            )
+            return "[]"
+        }
+        for value in values {
+            if let err = elementValidator(value) {
+                diagnostics.append(
+                    Diagnostic(
+                        node: Syntax(expr),
+                        message: AppStoreMacroDiagnostic(message: err, id: "invalid_\(label)")
+                    )
                 )
             }
-            """,
-        ]
+        }
+        return expr.trimmed
     }
 
     public static func expansion(
@@ -243,7 +354,7 @@ public struct AppStoreApplicationMacro: MemberMacro, ExtensionMacro {
         return [extensionDecl]
     }
 
-    private static func accessControlPrefix(for declaration: some DeclGroupSyntax) -> String {
+    static func accessControlPrefix(for declaration: some DeclGroupSyntax) -> String {
         for modifier in declaration.modifiers {
             switch modifier.name.tokenKind {
             case .keyword(.public), .keyword(.open):

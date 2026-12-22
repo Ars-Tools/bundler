@@ -321,14 +321,15 @@ public struct ReleasePipeline: Sendable {
             deliveryUUID = uploadResp.deliveryUUID
 
         case .swiftPMiOSApp(let description):
-            guard request.descriptor.platform == .iOS else {
+            let targetAppStorePlatform = description.buildPlatform.appStorePlatform
+            guard request.descriptor.platform == targetAppStorePlatform else {
                 throw AppStoreValidationError.invalidConfiguration(
-                    "SwiftPM iOS app signing requires the descriptor platform to be iOS."
+                    "SwiftPM app signing for '\(description.buildPlatform.rawValue)' requires descriptor platform '\(targetAppStorePlatform.rawValue)'."
                 )
             }
             guard let teamID = request.descriptor.teamID else {
                 throw AppStoreValidationError.invalidConfiguration(
-                    "SwiftPM iOS signing requires a 10-character Team ID via --team-id or 'app.teamID' in appstore.json."
+                    "SwiftPM signing requires a 10-character Team ID via --team-id or 'app.teamID' in appstore.json."
                 )
             }
             try FileManager.default.createDirectory(at: outputDirURL, withIntermediateDirectories: true)
@@ -358,11 +359,12 @@ public struct ReleasePipeline: Sendable {
             }
 
             let configuration = description.configuration.lowercased() == "debug" ? "Debug" : "Release"
+            let useCustomDestination = description.buildPlatform == .macCatalyst || description.buildPlatform == .iOSSimulator
             try await xcodeBuild.archive(
                 XcodeBuildTool.ArchiveRequest(
                     scheme: generated.schemeName,
                     archivePath: archivePath,
-                    platform: .iOS,
+                    platform: targetAppStorePlatform,
                     projectPath: generated.projectURL.path,
                     configuration: configuration,
                     allowProvisioningUpdates: true,
@@ -370,7 +372,9 @@ public struct ReleasePipeline: Sendable {
                     workingDirectoryPath: description.packageDirectoryPath,
                     derivedDataPath: outputDirURL.appendingPathComponent("DerivedData", isDirectory: true).path,
                     clonedSourcePackagesDirPath: outputDirURL.appendingPathComponent("SourcePackages", isDirectory: true).path,
-                    authentication: request.credentials
+                    authentication: request.credentials,
+                    destinationOverride: useCustomDestination ? description.buildPlatform.xcodeDestination : nil,
+                    skipMacroValidation: true
                 )
             )
 
@@ -386,37 +390,52 @@ public struct ReleasePipeline: Sendable {
                 )
             )
 
-            let exportedIPAs = ((try? FileManager.default.contentsOfDirectory(
+            let expectedExtension = targetAppStorePlatform == .macOS ? "pkg" : "ipa"
+            let exportedPackages = ((try? FileManager.default.contentsOfDirectory(
                 at: exportDirURL,
                 includingPropertiesForKeys: nil
-            )) ?? []).filter { $0.pathExtension.lowercased() == "ipa" }
-            let ipaPath: String
-            if let exported = exportedIPAs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).first {
-                ipaPath = exported.path
+            )) ?? []).filter { $0.pathExtension.lowercased() == expectedExtension }
+            let packagePath: String
+            if let exported = exportedPackages.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).first {
+                packagePath = exported.path
             } else {
-                let expected = outputDirURL.appendingPathComponent("\(generated.appName).ipa").path
-                if FileManager.default.fileExists(atPath: expected) || !request.writeExportOptionsPlist {
-                    ipaPath = expected
-                } else {
-                    throw CommandExecutionError.invalidOutput(
-                        commandLine: "xcodebuild -exportArchive",
-                        detail: "No .ipa archive was exported to \(exportPath).",
-                        rawOutput: ""
+                let exportedApps = ((try? FileManager.default.contentsOfDirectory(
+                    at: exportDirURL,
+                    includingPropertiesForKeys: nil
+                )) ?? []).filter { $0.pathExtension.lowercased() == "app" }
+                if targetAppStorePlatform == .macOS, let exportedApp = exportedApps.first {
+                    let pkgPath = outputDirURL.appendingPathComponent("\(generated.appName).pkg").path
+                    try await productBuild.buildComponentPackage(
+                        appBundlePath: exportedApp.path,
+                        outputPkgPath: pkgPath,
+                        installerSigningIdentity: nil
                     )
+                    packagePath = pkgPath
+                } else {
+                    let expected = outputDirURL.appendingPathComponent("\(generated.appName).\(expectedExtension)").path
+                    if FileManager.default.fileExists(atPath: expected) || !request.writeExportOptionsPlist {
+                        packagePath = expected
+                    } else {
+                        throw CommandExecutionError.invalidOutput(
+                            commandLine: "xcodebuild -exportArchive",
+                            detail: "No .\(expectedExtension) archive was exported to \(exportPath).",
+                            rawOutput: ""
+                        )
+                    }
                 }
             }
-            finalArtifactPath = ipaPath
+            finalArtifactPath = packagePath
 
             if request.validateBeforeUpload {
                 _ = try await altool.validateApp(
-                    packagePath: ipaPath,
+                    packagePath: packagePath,
                     metadata: metadata,
                     credentials: request.credentials
                 )
                 validated = true
             }
             let uploadResp = try await altool.uploadPackage(
-                packagePath: ipaPath,
+                packagePath: packagePath,
                 metadata: metadata,
                 credentials: request.credentials,
                 wait: request.waitForProcessing

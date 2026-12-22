@@ -2,13 +2,15 @@ import Foundation
 import PackagePlugin
 
 /// Captures the package graph information needed to generate a temporary Xcode
-/// project for SwiftPM-only iOS team signing and TestFlight/App Store uploads.
+/// project for SwiftPM team signing and TestFlight/App Store uploads across
+/// macOS, Mac Catalyst, and iOS (with AUv3 / WidgetKit `.appex` and `.xpc` targets).
 struct SwiftPMiOSManifestBuilder {
     private struct Manifest: Encodable {
         var packageDirectoryPath: String
         var targets: [Target]
         var deploymentTarget: String
         var configuration: String
+        var buildPlatform: String
     }
 
     private struct Target: Encodable {
@@ -24,6 +26,7 @@ struct SwiftPMiOSManifestBuilder {
         var linkedLibraries: [String]
         var linkedFrameworks: [String]
         var isWidget: Bool
+        var role: String
     }
 
     private struct Dependency: Encodable {
@@ -35,102 +38,84 @@ struct SwiftPMiOSManifestBuilder {
         context: PluginContext,
         productName: String,
         widgetNames: [String],
+        extensionNames: [String] = [],
+        xpcNames: [String] = [],
         configuration: String,
-        deploymentTarget: String
+        deploymentTarget: String,
+        buildPlatform: String = "ios"
     ) throws -> URL {
-        let selectedNames = [productName] + widgetNames
-        guard Set(selectedNames).count == selectedNames.count else {
-            throw ManifestError("--embed-widget products must be unique and differ from --product.")
+        let allEmbedded = widgetNames + extensionNames + xpcNames
+        let selectedCheck = [productName] + allEmbedded
+        guard Set(selectedCheck).count == selectedCheck.count else {
+            throw ManifestError("Embedded extension/widget/XPC names must be unique and differ from --product.")
         }
+        if buildPlatform != "macos" && !xpcNames.isEmpty {
+            throw ManifestError("--embed-xpc is only supported on --platform macos.")
+        }
+
         let allPackages = collectPackages(startingAt: context.package)
-        var targets: [Target] = []
+        guard
+            let appProduct = context.package.products.first(where: { $0.name == productName }) as? ExecutableProduct,
+            let appModule = appProduct.mainTarget as? SwiftSourceModuleTarget
+        else {
+            throw ManifestError("Application product must be a Swift executable: \(productName)")
+        }
 
-        for (index, name) in selectedNames.enumerated() {
+        var targets: [Target] = [
+            try buildTarget(
+                productName: appProduct.name,
+                module: appModule,
+                role: "application",
+                in: context.package,
+                allPackages: allPackages
+            )
+        ]
+
+        for name in widgetNames {
             guard
-                let product = context.package.products.first(where: { $0.name == name }) as? ExecutableProduct,
-                let module = product.mainTarget as? SwiftSourceModuleTarget
+                let prod = context.package.products.first(where: { $0.name == name }) as? ExecutableProduct,
+                let mod = prod.mainTarget as? SwiftSourceModuleTarget
             else {
-                throw ManifestError("iOS app and widget products must be Swift executables: \(name)")
+                throw ManifestError("Widget products must be Swift executables: \(name)")
             }
-            let plistURL = try infoPlist(in: context.package, product: product, name: name)
-            guard module.pluginGeneratedSources.isEmpty, module.pluginGeneratedResources.isEmpty else {
-                throw ManifestError(
-                    "iOS entry targets cannot use generated sources/resources; move build plugins into a library dependency."
-                )
-            }
-            try validateRuntimeDependencies(of: module)
-            let sourcePaths = module.sourceFiles.filter { $0.type == .source }.map(\.url.path)
-            guard
-                !sourcePaths.isEmpty,
-                sourcePaths.allSatisfy({ URL(fileURLWithPath: $0).pathExtension == "swift" })
-            else {
-                throw ManifestError("iOS entry targets must contain Swift source files: \(name)")
-            }
-
-            let resourceRoot = module.directoryURL.appendingPathComponent("Resources")
-            let resourcePath = FileManager.default.fileExists(atPath: resourceRoot.path) ? resourceRoot.path : nil
-            let entitlementsURL = module.directoryURL.appendingPathComponent("Entitlements.plist")
-            let entitlementsPath = FileManager.default.fileExists(atPath: entitlementsURL.path)
-                ? entitlementsURL.path
-                : nil
-
-            var dependencies: [Dependency] = []
-            var seenDependencies = Set<String>()
-            for dependency in module.dependencies {
-                let resolved: Dependency
-                switch dependency {
-                case .target(let target):
-                    let candidates = context.package.products.compactMap { $0 as? LibraryProduct }.filter {
-                        $0.targets.count == 1 && $0.targets.first?.id == target.id && $0.kind != .dynamic
-                    }
-                    guard let match = candidates.first else {
-                        throw ManifestError(
-                            "Export local dependency \(target.name) as a single-target automatic/static library product for iOS bundling."
-                        )
-                    }
-                    resolved = Dependency(
-                        packageDirectoryPath: context.package.directoryURL.path,
-                        productName: match.name
-                    )
-                case .product(let dependencyProduct):
-                    guard
-                        let match = dependencyProduct as? LibraryProduct,
-                        match.kind != .dynamic,
-                        let owner = allPackages.first(where: {
-                            $0.products.contains(where: { $0.id == dependencyProduct.id })
-                        })
-                    else {
-                        throw ManifestError(
-                            "iOS entry targets require automatic/static library dependencies: \(dependencyProduct.name)"
-                        )
-                    }
-                    resolved = Dependency(
-                        packageDirectoryPath: owner.directoryURL.path,
-                        productName: match.name
-                    )
-                @unknown default:
-                    throw ManifestError("Unsupported iOS dependency for target '\(name)'.")
-                }
-                let key = resolved.packageDirectoryPath + "\u{0}" + resolved.productName
-                if seenDependencies.insert(key).inserted {
-                    dependencies.append(resolved)
-                }
-            }
-
             targets.append(
-                Target(
-                    productName: product.name,
-                    moduleName: module.moduleName,
-                    targetDirectoryPath: module.directoryURL.path,
-                    sourceFilePaths: sourcePaths,
-                    resourceRootPath: resourcePath,
-                    infoPlistPath: plistURL.path,
-                    entitlementsPath: entitlementsPath,
-                    dependencies: dependencies,
-                    compilationConditions: module.compilationConditions,
-                    linkedLibraries: module.linkedLibraries,
-                    linkedFrameworks: module.linkedFrameworks,
-                    isWidget: index > 0
+                try buildTarget(
+                    productName: prod.name,
+                    module: mod,
+                    role: "widgetExtension",
+                    in: context.package,
+                    allPackages: allPackages
+                )
+            )
+        }
+
+        for name in extensionNames {
+            let (resolvedName, mod) = try resolveExtensionModule(named: name, in: context.package)
+            targets.append(
+                try buildTarget(
+                    productName: resolvedName,
+                    module: mod,
+                    role: "appExtension",
+                    in: context.package,
+                    allPackages: allPackages
+                )
+            )
+        }
+
+        for name in xpcNames {
+            guard
+                let prod = context.package.products.first(where: { $0.name == name }) as? ExecutableProduct,
+                let mod = prod.mainTarget as? SwiftSourceModuleTarget
+            else {
+                throw ManifestError("XPC products must be Swift executables: \(name)")
+            }
+            targets.append(
+                try buildTarget(
+                    productName: prod.name,
+                    module: mod,
+                    role: "xpcService",
+                    in: context.package,
+                    allPackages: allPackages
                 )
             )
         }
@@ -139,7 +124,8 @@ struct SwiftPMiOSManifestBuilder {
             packageDirectoryPath: context.package.directoryURL.path,
             targets: targets,
             deploymentTarget: deploymentTarget,
-            configuration: configuration
+            configuration: configuration,
+            buildPlatform: buildPlatform
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -149,9 +135,107 @@ struct SwiftPMiOSManifestBuilder {
             withIntermediateDirectories: true
         )
         let url = context.pluginWorkDirectoryURL
-            .appendingPathComponent("swiftpm-ios-\(productName)-\(UUID().uuidString).json")
+            .appendingPathComponent("swiftpm-bundle-\(productName)-\(UUID().uuidString).json")
         try data.write(to: url, options: .atomic)
         return url
+    }
+
+    private static func buildTarget(
+        productName: String,
+        module: SwiftSourceModuleTarget,
+        role: String,
+        in package: Package,
+        allPackages: [Package]
+    ) throws -> Target {
+        guard module.pluginGeneratedSources.isEmpty, module.pluginGeneratedResources.isEmpty else {
+            throw ManifestError(
+                "Entry targets cannot use generated sources/resources; move build plugins into a library dependency."
+            )
+        }
+        try validateRuntimeDependencies(of: module)
+        let sourcePaths = module.sourceFiles.filter { $0.type == .source }.map(\.url.path)
+        guard
+            !sourcePaths.isEmpty,
+            sourcePaths.allSatisfy({ URL(fileURLWithPath: $0).pathExtension == "swift" })
+        else {
+            throw ManifestError("Entry targets must contain Swift source files: \(productName)")
+        }
+
+        let plistPath = (try optionalInfoPlist(for: module, in: package))?.path ?? ""
+        let resourceRoot = module.directoryURL.appendingPathComponent("Resources")
+        let resourcePath = FileManager.default.fileExists(atPath: resourceRoot.path) ? resourceRoot.path : nil
+        let entitlementsURL = module.directoryURL.appendingPathComponent("Entitlements.plist")
+        let entitlementsPath = FileManager.default.fileExists(atPath: entitlementsURL.path) ? entitlementsURL.path : nil
+
+        var dependencies: [Dependency] = []
+        var seenDependencies = Set<String>()
+        for dependency in module.dependencies {
+            let resolved: Dependency
+            switch dependency {
+            case .target(let target):
+                let candidates = package.products.compactMap { $0 as? LibraryProduct }.filter {
+                    $0.targets.count == 1 && $0.targets.first?.id == target.id && $0.kind != .dynamic
+                }
+                guard let match = candidates.first else {
+                    throw ManifestError(
+                        "Export local dependency \(target.name) as a single-target automatic/static library product for bundling."
+                    )
+                }
+                resolved = Dependency(packageDirectoryPath: package.directoryURL.path, productName: match.name)
+            case .product(let dependencyProduct):
+                guard
+                    let match = dependencyProduct as? LibraryProduct,
+                    match.kind != .dynamic,
+                    let owner = allPackages.first(where: {
+                        $0.products.contains(where: { $0.id == dependencyProduct.id })
+                    })
+                else {
+                    throw ManifestError("Entry targets require automatic/static library dependencies: \(dependencyProduct.name)")
+                }
+                resolved = Dependency(packageDirectoryPath: owner.directoryURL.path, productName: match.name)
+            @unknown default:
+                throw ManifestError("Unsupported dependency for target '\(productName)'.")
+            }
+            let key = resolved.packageDirectoryPath + "\u{0}" + resolved.productName
+            if seenDependencies.insert(key).inserted {
+                dependencies.append(resolved)
+            }
+        }
+
+        return Target(
+            productName: productName,
+            moduleName: module.moduleName,
+            targetDirectoryPath: module.directoryURL.path,
+            sourceFilePaths: sourcePaths,
+            resourceRootPath: resourcePath,
+            infoPlistPath: plistPath,
+            entitlementsPath: entitlementsPath,
+            dependencies: dependencies,
+            compilationConditions: module.compilationConditions,
+            linkedLibraries: module.linkedLibraries,
+            linkedFrameworks: module.linkedFrameworks,
+            isWidget: role == "widgetExtension",
+            role: role
+        )
+    }
+
+    private static func resolveExtensionModule(named name: String, in package: Package) throws -> (String, SwiftSourceModuleTarget) {
+        if let exec = package.products.first(where: { $0.name == name }) as? ExecutableProduct,
+            let mod = exec.mainTarget as? SwiftSourceModuleTarget
+        {
+            return (exec.name, mod)
+        }
+        if let lib = package.products.first(where: { $0.name == name }) as? LibraryProduct,
+            lib.kind != .dynamic,
+            lib.targets.count == 1,
+            let mod = lib.targets.first as? SwiftSourceModuleTarget
+        {
+            return (mod.name, mod)
+        }
+        if let mod = package.targets.first(where: { $0.name == name }) as? SwiftSourceModuleTarget {
+            return (mod.name, mod)
+        }
+        throw ManifestError("Extension '\(name)' must be a Swift executable product, single-target library product, or Swift target.")
     }
 
     private static func collectPackages(startingAt package: Package) -> [Package] {
@@ -177,42 +261,28 @@ struct SwiftPMiOSManifestBuilder {
                     pending.append(target)
                 case .product(let product):
                     if let library = product as? LibraryProduct, library.kind == .dynamic {
-                        throw ManifestError(
-                            "iOS bundling does not embed dynamic dependency frameworks: \(product.name)"
-                        )
+                        throw ManifestError("Container bundling does not embed dynamic dependency frameworks: \(product.name)")
                     }
                     pending += product.targets
                 @unknown default:
-                    throw ManifestError("Unsupported iOS dependency for target '\(target.name)'.")
+                    throw ManifestError("Unsupported dependency for target '\(target.name)'.")
                 }
             }
         }
     }
 
-    private static func infoPlist(in package: Package, product: ExecutableProduct, name: String) throws -> URL {
-        let candidates = product.targets
-            .map { $0.directoryURL.appendingPathComponent("Info.plist") }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard candidates.count <= 1 else {
-            throw ManifestError("Multiple target Info.plist files for \(name); specify one per target.")
-        }
-        if let candidate = candidates.first {
+    private static func optionalInfoPlist(for module: SwiftSourceModuleTarget, in package: Package) throws -> URL? {
+        let candidate = module.directoryURL.appendingPathComponent("Info.plist")
+        if FileManager.default.fileExists(atPath: candidate.path) {
             return candidate
         }
         let fallback = package.directoryURL.appendingPathComponent("Info.plist")
-        guard FileManager.default.fileExists(atPath: fallback.path) else {
-            throw ManifestError("No Info.plist in targets of \(name) or the package root.")
-        }
-        return fallback
+        return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
     }
 }
 
 private struct ManifestError: Error, CustomStringConvertible {
     let message: String
-
-    init(_ message: String) {
-        self.message = message
-    }
-
+    init(_ message: String) { self.message = message }
     var description: String { message }
 }

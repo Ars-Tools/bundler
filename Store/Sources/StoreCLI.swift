@@ -8,6 +8,8 @@ struct PackageCommand: AsyncParsableCommand {
         abstract: "Assemble macOS .app bundles, Mac App Store .pkg archives, or iOS .ipa archives.",
         subcommands: [
             Bundle.self,
+            BuildProject.self,
+            EmitPlist.self,
             Pkg.self,
             IPA.self,
         ]
@@ -179,6 +181,166 @@ struct PackageCommand: AsyncParsableCommand {
             print("Created IPA: \(ipaPath)")
         }
     }
+
+    struct BuildProject: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "build-project",
+            abstract: "Generate and build a multi-platform Xcode container (.app + .appex/.xpc) from a SwiftPM manifest."
+        )
+
+        @Option(name: .long, help: "Path to the SwiftPMBundleDescription JSON manifest.")
+        var manifest: String
+
+        @Option(name: .long, help: "Working/output directory for DerivedData and the built .app bundle.")
+        var outputDir: String
+
+        @Option(name: .long, help: "Optional 10-character Apple Developer Team ID.")
+        var teamId: String?
+
+        @Option(name: .long, help: "Optional bundle identifier override.")
+        var bundleId: String?
+
+        @Option(name: .long, help: "Optional marketing version override.")
+        var appVersion: String?
+
+        @Option(name: .long, help: "Optional build number override.")
+        var buildNumber: String?
+
+        @Flag(name: .long, help: "Also package an .ipa archive alongside iOS builds.")
+        var ipa: Bool = false
+
+        @OptionGroup var execOptions: GlobalExecutionOptions
+
+        mutating func run() async throws {
+            let desc = try SwiftPMBundleDescription.load(from: URL(fileURLWithPath: manifest))
+            let workURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+            let team = try teamId.flatMap { $0.isEmpty ? nil : try TeamIdentifier($0) }
+            let bundleOverride = try bundleId.flatMap { $0.isEmpty ? nil : try BundleIdentifier($0) }
+            let verOverride: AppVersion? =
+                if appVersion != nil || buildNumber != nil {
+                    try AppVersion(shortVersion: appVersion ?? "1.0.0", buildVersion: buildNumber ?? "1")
+                } else {
+                    nil
+                }
+
+            let generated = try SwiftPMProjectGenerator().generate(
+                description: desc,
+                outputDirectoryURL: workURL,
+                teamID: team,
+                bundleIdentifierOverride: bundleOverride,
+                versionOverride: verOverride
+            )
+            print("Project: \(generated.projectURL.path)")
+
+            let executor = execOptions.makeExecutor()
+            let xcode = XcodeBuildTool(executor: executor)
+            let appURL = try await xcode.buildGeneratedProject(
+                generated,
+                configuration: desc.configuration,
+                workDirectoryURL: workURL,
+                workingDirectoryPath: desc.packageDirectoryPath
+            )
+            print("Bundle: \(appURL.path)")
+
+            if ipa && (desc.buildPlatform == .iOS || desc.buildPlatform == .iOSSimulator) {
+                let ipaURL = workURL.appendingPathComponent("\(generated.appName).ipa")
+                try await ArchiveTool(executor: executor).createIPA(
+                    appBundlePath: appURL.path,
+                    destinationIPAPath: ipaURL.path
+                )
+                print("IPA: \(ipaURL.path)")
+            }
+        }
+    }
+
+    struct EmitPlist: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "emit-plist",
+            abstract: "Synthesize Info.plist and optional Entitlements.plist from Swift macro annotations."
+        )
+
+        @Option(name: .long, parsing: .upToNextOption, help: "Swift source file paths to scan.")
+        var sources: [String] = []
+
+        @Option(name: .long, help: "Default CFBundleExecutable name.")
+        var defaultExecutable: String
+
+        @Option(name: .long, help: "Output Info.plist path.")
+        var outputPlist: String
+
+        @Option(name: .long, help: "Optional output Entitlements.plist path.")
+        var outputEntitlements: String?
+
+        @Option(name: .long, help: "Optional output JSON metadata summary path.")
+        var outputSummary: String?
+
+        mutating func run() throws {
+            let scanned = MacroMetadataScanner().scanFiles(sources)
+            guard let first = scanned.first else {
+                throw ValidationError("No bundle macro found in provided Swift sources.")
+            }
+
+            let plistDict: [String: Any]
+            let entitlementsDict: [String: Any]
+            var embeddedExtensions: [String] = []
+            var embeddedXPC: [String] = []
+            var embeddedHelpers: [String] = []
+            let kind: String
+
+            switch first {
+            case .application(let d, _):
+                var info = d.infoPlist(displayName: d.displayName ?? d.executableName ?? defaultExecutable)
+                if d.executableName == nil { info.executableName = defaultExecutable }
+                plistDict = info.propertyListDictionary()
+                entitlementsDict = d.entitlementsDictionary()
+                embeddedExtensions = d.extensions
+                embeddedXPC = d.xpcServices
+                embeddedHelpers = d.helpers
+                kind = "app"
+            case .audioUnitExtension(let d, _):
+                plistDict = d.infoPlistDictionary(defaultExecutableName: defaultExecutable)
+                entitlementsDict = d.entitlementsDictionary()
+                kind = "appex"
+            case .widgetExtension(let d, _):
+                plistDict = d.infoPlistDictionary(defaultExecutableName: defaultExecutable)
+                entitlementsDict = d.entitlementsDictionary()
+                kind = "appex"
+            case .xpcService(let d, _):
+                plistDict = d.infoPlistDictionary(defaultExecutableName: defaultExecutable)
+                entitlementsDict = d.entitlementsDictionary()
+                kind = "xpc"
+            case .loadableBundle(let d, _):
+                plistDict = d.infoPlistDictionary(defaultExecutableName: defaultExecutable)
+                entitlementsDict = [:]
+                embeddedXPC = d.xpcServices
+                kind = "bundle"
+            }
+
+            let outURL = URL(fileURLWithPath: outputPlist)
+            try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let plistData = try PropertyListSerialization.data(fromPropertyList: plistDict, format: .xml, options: 0)
+            try plistData.write(to: outURL, options: .atomic)
+
+            if let outputEntitlements, !entitlementsDict.isEmpty {
+                let entURL = URL(fileURLWithPath: outputEntitlements)
+                let entData = try PropertyListSerialization.data(fromPropertyList: entitlementsDict, format: .xml, options: 0)
+                try entData.write(to: entURL, options: .atomic)
+            }
+
+            if let outputSummary {
+                struct Summary: Codable {
+                    var kind: String
+                    var extensions: [String]
+                    var xpcServices: [String]
+                    var helpers: [String]
+                }
+                let data = try JSONEncoder().encode(
+                    Summary(kind: kind, extensions: embeddedExtensions, xpcServices: embeddedXPC, helpers: embeddedHelpers)
+                )
+                try data.write(to: URL(fileURLWithPath: outputSummary), options: .atomic)
+            }
+        }
+    }
 }
 
 struct ValidateCommand: AsyncParsableCommand {
@@ -253,7 +415,8 @@ struct UploadCommand: AsyncParsableCommand {
             configuration: config,
             teamIDOverride: authOptions.teamId,
             artifactPathHint: sourceOptions.artifact ?? config?.artifactPath ?? manifest?.appTarget?.infoPlistPath,
-            defaultPlatform: manifest == nil ? nil : .iOS
+            sourceFilesHint: manifest?.appTarget?.sourceFilePaths ?? [],
+            defaultPlatform: manifest?.buildPlatform.appStorePlatform
         )
         let source = try sourceOptions.resolveSource(
             configuration: config,

@@ -6,6 +6,8 @@ public enum AppStoreValidationError: Error, LocalizedError, Equatable, Sendable 
     case invalidAppleID(String)
     case invalidShortVersion(String)
     case invalidBuildVersion(String)
+    case invalidFourCharCode(String)
+    case invalidAppGroupIdentifier(String)
     case missingCredentials(String)
     case invalidConfiguration(String)
 
@@ -16,6 +18,8 @@ public enum AppStoreValidationError: Error, LocalizedError, Equatable, Sendable 
             .invalidAppleID(let detail),
             .invalidShortVersion(let detail),
             .invalidBuildVersion(let detail),
+            .invalidFourCharCode(let detail),
+            .invalidAppGroupIdentifier(let detail),
             .missingCredentials(let detail),
             .invalidConfiguration(let detail):
             return detail
@@ -216,6 +220,74 @@ public enum DistributionChannel: String, CaseIterable, Codable, Sendable {
 public enum ExportDestination: String, CaseIterable, Codable, Sendable {
     case export
     case upload
+}
+
+/// Concrete build target platform for SwiftPM bundle and Xcode container builds.
+public enum BundleBuildPlatform: String, CaseIterable, Codable, Sendable {
+    case macOS = "macos"
+    case macCatalyst = "maccatalyst"
+    case iOS = "ios"
+    case iOSSimulator = "ios-simulator"
+
+    /// Corresponding App Store Connect platform for archive/upload pipelines.
+    public var appStorePlatform: AppStorePlatform {
+        switch self {
+        case .macOS, .macCatalyst:
+            return .macOS
+        case .iOS, .iOSSimulator:
+            return .iOS
+        }
+    }
+
+    /// Destination string passed to `xcodebuild`.
+    public var xcodeDestination: String {
+        switch self {
+        case .macOS:
+            return "generic/platform=macOS"
+        case .macCatalyst:
+            return "generic/platform=macOS,variant=Mac Catalyst"
+        case .iOS:
+            return "generic/platform=iOS"
+        case .iOSSimulator:
+            return "generic/platform=iOS Simulator"
+        }
+    }
+}
+
+/// Standard 4-character Apple AudioComponent `type` codes for AUv3 extensions.
+public enum AudioUnitComponentType: String, CaseIterable, Codable, Sendable {
+    /// Instrument / Music Device (`aumu`).
+    case musicDevice = "aumu"
+    /// Real-time audio effect (`aufx`).
+    case effect = "aufx"
+    /// MIDI-controlled audio effect (`aumf`).
+    case musicEffect = "aumf"
+    /// Signal generator (`augn`).
+    case generator = "augn"
+    /// MIDI processor (`aumi`).
+    case midiProcessor = "aumi"
+    /// Offline audio effect (`auol`).
+    case offlineEffect = "auol"
+    /// Spatial panner (`aupn`).
+    case panner = "aupn"
+    /// Format converter (`aufc`).
+    case formatConverter = "aufc"
+    /// Audio output unit (`auou`).
+    case output = "auou"
+    /// Audio mixer unit (`aumx`).
+    case mixer = "aumx"
+}
+
+extension AppVersion {
+    /// Encodes `shortVersion` (`Major.Minor.Patch`) into Apple's 32-bit `AudioComponent` integer format
+    /// `(major << 16) | (minor << 8) | patch` (e.g. `"1.0.0"` -> `65536`).
+    public var audioComponentVersionInteger: UInt32 {
+        let parts = shortVersion.split(separator: ".").compactMap { UInt32($0) }
+        let major = parts.count > 0 ? min(parts[0], 0xFFFF) : 1
+        let minor = parts.count > 1 ? min(parts[1], 0xFF) : 0
+        let patch = parts.count > 2 ? min(parts[2], 0xFF) : 0
+        return (major << 16) | (minor << 8) | patch
+    }
 }
 
 extension Character {

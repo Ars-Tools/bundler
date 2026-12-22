@@ -33,6 +33,8 @@ struct DeployAppStorePlugin: CommandPlugin {
         let configurations = extractor.extractOption(named: "configuration")
         let platforms = extractor.extractOption(named: "platform")
         let widgets = extractor.extractOption(named: "embed-widget")
+        let appExtensions = extractor.extractOption(named: "embed-extension")
+        let xpcs = extractor.extractOption(named: "embed-xpc")
         let deploymentTargets = extractor.extractOption(named: "deployment-target")
         let signIdentities = extractor.extractOption(named: "sign-identity")
         let entitlementsList = extractor.extractOption(named: "entitlements")
@@ -56,43 +58,42 @@ struct DeployAppStorePlugin: CommandPlugin {
             throw PluginFailure.invalidArguments("--configuration must be debug or release.")
         }
         let platform = platforms.last ?? "macos"
-        guard ["macos", "ios"].contains(platform) else {
+        guard ["macos", "maccatalyst", "ios"].contains(platform) else {
             throw PluginFailure.unsupportedPlatform(platform)
         }
+        let appStorePlatform = platform == "maccatalyst" ? "macos" : platform
         if !platforms.isEmpty {
-            remaining += ["--platform", platform]
+            remaining += ["--platform", appStorePlatform]
         }
-        if productNames.isEmpty, !widgets.isEmpty || !deploymentTargets.isEmpty {
+        let usesXcodeContainer = platform != "macos" || !widgets.isEmpty || !appExtensions.isEmpty || !xpcs.isEmpty
+        if productNames.isEmpty, (!widgets.isEmpty || !appExtensions.isEmpty || !xpcs.isEmpty || !deploymentTargets.isEmpty) {
             throw PluginFailure.invalidArguments(
-                "--embed-widget and --deployment-target require --product and --platform ios."
+                "--embed-extension, --embed-widget, --embed-xpc, and --deployment-target require --product."
             )
         }
-        if platform == "ios" {
+        if usesXcodeContainer {
             guard signIdentities.isEmpty, entitlementsList.isEmpty else {
                 throw PluginFailure.invalidArguments(
-                    "--sign-identity and --entitlements are macOS-only; iOS signing uses Xcode Automatic signing with per-target Entitlements.plist."
-                )
-            }
-        } else {
-            guard widgets.isEmpty, deploymentTargets.isEmpty else {
-                throw PluginFailure.invalidArguments(
-                    "--embed-widget and --deployment-target require --platform ios."
+                    "--sign-identity and --entitlements apply to standalone macOS binaries; container builds use Xcode Automatic signing with per-target Entitlements.plist or macros."
                 )
             }
         }
 
         if let productName = productNames.last {
-            switch platform {
-            case "ios":
+            if usesXcodeContainer {
+                let defaultDep = inferDeploymentTarget(for: platform, packageDirectoryURL: context.package.directoryURL)
                 let manifestURL = try SwiftPMiOSManifestBuilder.write(
                     context: context,
                     productName: productName,
                     widgetNames: widgets,
+                    extensionNames: appExtensions,
+                    xpcNames: xpcs,
                     configuration: configurations.last ?? "release",
-                    deploymentTarget: deploymentTargets.last ?? "17.0"
+                    deploymentTarget: deploymentTargets.last ?? defaultDep,
+                    buildPlatform: platform
                 )
                 remaining = ["--swiftpm-ios-manifest", manifestURL.path] + remaining
-            case "macos":
+            } else {
                 let buildConfig = PackageManager.BuildConfiguration(rawValue: configurations.last ?? "release") ?? .release
                 let appBundleURL = try buildAndBundleProduct(
                     named: productName,
@@ -104,8 +105,6 @@ struct DeployAppStorePlugin: CommandPlugin {
                     forwardedArguments: remaining
                 )
                 remaining = ["--artifact", appBundleURL.path] + remaining
-            default:
-                throw PluginFailure.unsupportedPlatform(platform)
             }
         }
 
@@ -202,6 +201,29 @@ struct DeployAppStorePlugin: CommandPlugin {
         }
         let rootCandidate = package.directoryURL.appendingPathComponent(fileName)
         return FileManager.default.fileExists(atPath: rootCandidate.path) ? rootCandidate : nil
+    }
+
+    private func inferDeploymentTarget(for platform: String, packageDirectoryURL: URL) -> String {
+        let manifestURL = packageDirectoryURL.appendingPathComponent("Package.swift")
+        if let text = try? String(contentsOf: manifestURL, encoding: .utf8) {
+            let names = platform == "macos" ? ["macOS"] : (platform == "maccatalyst" ? ["macCatalyst", "iOS"] : ["iOS"])
+            for name in names {
+                let pattern = #"\.\#(name)\(\s*(?:\.v([0-9_]+)|"([0-9.]+)")\s*\)"#
+                if let regex = try? NSRegularExpression(pattern: pattern),
+                    let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+                {
+                    if let r1 = Range(match.range(at: 1), in: text) {
+                        let v = text[r1].replacingOccurrences(of: "_", with: ".")
+                        return v.contains(".") ? v : "\(v).0"
+                    }
+                    if let r2 = Range(match.range(at: 2), in: text) {
+                        let v = String(text[r2])
+                        return v.contains(".") ? v : "\(v).0"
+                    }
+                }
+            }
+        }
+        return platform == "macos" ? "15.0" : "17.0"
     }
 
     private func runCLI(

@@ -11,6 +11,11 @@ public struct AppDeploymentDescriptor: Hashable, Codable, Sendable {
     public var category: String?
     public var executableName: String?
     public var minimumSystemVersion: String?
+    public var displayName: String?
+    public var appGroups: [String]
+    public var extensions: [String]
+    public var xpcServices: [String]
+    public var helpers: [String]
 
     public init(
         bundleIdentifier: BundleIdentifier,
@@ -20,7 +25,12 @@ public struct AppDeploymentDescriptor: Hashable, Codable, Sendable {
         appleID: String? = nil,
         category: String? = nil,
         executableName: String? = nil,
-        minimumSystemVersion: String? = nil
+        minimumSystemVersion: String? = nil,
+        displayName: String? = nil,
+        appGroups: [String] = [],
+        extensions: [String] = [],
+        xpcServices: [String] = [],
+        helpers: [String] = []
     ) {
         self.bundleIdentifier = bundleIdentifier
         self.version = version
@@ -30,6 +40,51 @@ public struct AppDeploymentDescriptor: Hashable, Codable, Sendable {
         self.category = category
         self.executableName = executableName
         self.minimumSystemVersion = minimumSystemVersion
+        self.displayName = displayName
+        self.appGroups = appGroups
+        self.extensions = extensions
+        self.xpcServices = xpcServices
+        self.helpers = helpers
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bundleIdentifier, version, platform, teamID, appleID, category
+        case executableName, minimumSystemVersion, displayName
+        case appGroups, extensions, xpcServices, helpers
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.bundleIdentifier = try c.decode(BundleIdentifier.self, forKey: .bundleIdentifier)
+        self.version = try c.decode(AppVersion.self, forKey: .version)
+        self.platform = try c.decodeIfPresent(AppStorePlatform.self, forKey: .platform) ?? .macOS
+        self.teamID = try c.decodeIfPresent(TeamIdentifier.self, forKey: .teamID)
+        self.appleID = try c.decodeIfPresent(String.self, forKey: .appleID)
+        self.category = try c.decodeIfPresent(String.self, forKey: .category)
+        self.executableName = try c.decodeIfPresent(String.self, forKey: .executableName)
+        self.minimumSystemVersion = try c.decodeIfPresent(String.self, forKey: .minimumSystemVersion)
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+        self.appGroups = try c.decodeIfPresent([String].self, forKey: .appGroups) ?? []
+        self.extensions = try c.decodeIfPresent([String].self, forKey: .extensions) ?? []
+        self.xpcServices = try c.decodeIfPresent([String].self, forKey: .xpcServices) ?? []
+        self.helpers = try c.decodeIfPresent([String].self, forKey: .helpers) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(bundleIdentifier, forKey: .bundleIdentifier)
+        try c.encode(version, forKey: .version)
+        try c.encode(platform, forKey: .platform)
+        try c.encodeIfPresent(teamID, forKey: .teamID)
+        try c.encodeIfPresent(appleID, forKey: .appleID)
+        try c.encodeIfPresent(category, forKey: .category)
+        try c.encodeIfPresent(executableName, forKey: .executableName)
+        try c.encodeIfPresent(minimumSystemVersion, forKey: .minimumSystemVersion)
+        try c.encodeIfPresent(displayName, forKey: .displayName)
+        if !appGroups.isEmpty { try c.encode(appGroups, forKey: .appGroups) }
+        if !extensions.isEmpty { try c.encode(extensions, forKey: .extensions) }
+        if !xpcServices.isEmpty { try c.encode(xpcServices, forKey: .xpcServices) }
+        if !helpers.isEmpty { try c.encode(helpers, forKey: .helpers) }
     }
 
     public func exportOptions(
@@ -51,15 +106,27 @@ public struct AppDeploymentDescriptor: Hashable, Codable, Sendable {
     }
 
     public func infoPlist(displayName: String? = nil) -> InfoPlistDescriptor {
-        let resolvedExec = executableName ?? displayName ?? "App"
+        let resolvedDisplay = displayName ?? self.displayName
+        let resolvedExec = executableName ?? resolvedDisplay ?? "App"
         return InfoPlistDescriptor(
             bundleIdentifier: bundleIdentifier,
-            bundleName: displayName ?? resolvedExec,
+            bundleName: resolvedDisplay ?? resolvedExec,
             executableName: resolvedExec,
             version: version,
             category: category,
             minimumSystemVersion: minimumSystemVersion
         )
+    }
+
+    public func entitlementsDictionary(appSandbox: Bool? = nil) -> [String: Any] {
+        var dict: [String: Any] = [:]
+        if let appSandbox {
+            dict["com.apple.security.app-sandbox"] = appSandbox
+        }
+        if !appGroups.isEmpty {
+            dict["com.apple.security.application-groups"] = appGroups
+        }
+        return dict
     }
 }
 
@@ -73,10 +140,21 @@ public protocol AppStoreApplicationSpec: Sendable {
     static var category: String? { get }
     static var executableName: String? { get }
     static var minimumSystemVersion: String? { get }
+    static var displayName: String? { get }
+    static var appGroups: [String] { get }
+    static var extensions: [String] { get }
+    static var xpcServices: [String] { get }
+    static var helpers: [String] { get }
     static var deploymentDescriptor: AppDeploymentDescriptor { get }
 }
 
 extension AppStoreApplicationSpec {
+    public static var displayName: String? { nil }
+    public static var appGroups: [String] { [] }
+    public static var extensions: [String] { [] }
+    public static var xpcServices: [String] { [] }
+    public static var helpers: [String] { [] }
+
     public static func exportOptions(
         for channel: DistributionChannel,
         destination: ExportDestination = .upload

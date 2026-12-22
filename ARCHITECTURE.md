@@ -14,21 +14,20 @@ Store (`Store/Sources`)        TestFlight (`TestFlight/Sources`)
       │                              │
       ├──► NotarizePlugin            ├──► DeployTestFlightPlugin
       ├──► DeployAppStorePlugin      │
+      ├──► Builder (`build-bundle`)  │
       └──────────────┬───────────────┘
                      ▼
                AppStorePlugin
-
-Builder (`Builder/Sources`) — `build-bundle` command plugin (integrated from `Ars-Tools/bundler`)
 ```
 
-Package `App` includes the `Builder` (`build-bundle`) command plugin directly, so macOS bundles and iOS/WidgetKit apps can be built without depending on a separate `Bundler` package. Existing `Ars-Tools/bundler` artifacts and per-target `Info.plist` / `Entitlements.plist` layouts remain supported.
+Package `App` unifies bundling (`Builder` + `AppStoreKit.Bundling`) and distribution into a single engine so macOS/Catalyst/iOS `.app` containers, AUv3 and WidgetKit `.appex` extensions, loadable `MH_BUNDLE` artifacts (`.bundle`/`.driver`/`.mxo`), and `.xpc` services can be built and signed without `AppleProductTypes` or separate bundler packages.
 
 ## Components
 
 1. **`AppStoreMacros` (`AppStoreMacros/Sources/`)**
    - Compile-time AST validation and code synthesis via `SwiftSyntaxMacros` and `SwiftDiagnostics`:
      - `#bundleID`, `#teamID`, `#appVersion` freestanding expression macros.
-     - `@AppStoreApplication` attached member & extension macro synthesizing `AppDeploymentDescriptor` and `AppStoreApplicationSpec` conformance while suppressing extension generation when validation fails to prevent cascading errors.
+     - `@AppStoreApplication`, `@AudioUnitExtension`, `@WidgetExtension`, `@XPCService`, and `@LoadableBundle` attached macros synthesizing typed descriptors and conformances while suppressing extension generation when validation fails.
 
 2. **`AppStoreKit` (`AppStoreKit/Sources/`)**
    - **Models (`Models/`)**: Multi-platform types (`BundleIdentifier`, `TeamIdentifier`, `AppVersion`, `AppStorePlatform`, `DistributionChannel`, `AppDeploymentDescriptor`, `ExportOptions`, `InfoPlistDescriptor`, `AppStoreConfiguration`, `AuthenticationCredentials`, `CredentialResolver`).

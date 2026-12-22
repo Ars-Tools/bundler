@@ -8,5 +8,9 @@ struct AppStoreMacrosPlugin: CompilerPlugin {
         TeamIDMacro.self,
         AppVersionMacro.self,
         AppStoreApplicationMacro.self,
+        AudioUnitExtensionMacro.self,
+        WidgetExtensionMacro.self,
+        XPCServiceMacro.self,
+        LoadableBundleMacro.self,
     ]
 }

@@ -583,6 +583,140 @@ struct ToolsAndPipelinesTests {
             )
         }
     }
+
+    @Test("SwiftPMProjectGenerator synthesizes macOS & Catalyst projects with AUv3 .appex and .xpc from macros alone")
+    func swiftPMProjectGeneratorMacOSAUv3AndXPCFromMacros() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftpm-macos-auv3-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let appDir = tempDir.appendingPathComponent("App/Launcher", isDirectory: true)
+        let auDir = tempDir.appendingPathComponent("AUv3Extension/Instrument", isDirectory: true)
+        let xpcDir = tempDir.appendingPathComponent("XPC/Sources", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: auDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: xpcDir, withIntermediateDirectories: true)
+
+        let appSource = appDir.appendingPathComponent("Launcher.swift")
+        let auSource = auDir.appendingPathComponent("AudioUnitViewController.swift")
+        let xpcSource = xpcDir.appendingPathComponent("Worker.swift")
+
+        try """
+        import AppStoreKit
+        // Comment with @AppStoreApplication(bundleID: "ignored.comment", version: "0", build: "0")
+        @AppStoreApplication(
+            bundleID: "com.ars-tools.Forte",
+            version: "1.0.0",
+            build: "5",
+            category: "public.app-category.music",
+            executableName: "Forte",
+            appGroups: ["group.com.ars-tools.Forte"],
+            extensions: ["Forte.Instrument"],
+            xpcServices: ["ForteSolverXPC"]
+        )
+        @main
+        enum ForteLauncher { static func main() {} }
+        """.write(to: appSource, atomically: true, encoding: .utf8)
+
+        try """
+        import AppStoreKit
+        @AudioUnitExtension(
+            bundleID: "com.ars-tools.Forte.Instrument",
+            displayName: "Forte Instrument",
+            name: "Ars: Forte Physical Piano",
+            type: .musicDevice,
+            subtype: "frte",
+            manufacturer: "ArsT",
+            version: "1.0.0",
+            build: "5",
+            appGroups: ["group.com.ars-tools.Forte"]
+        )
+        public final class AudioUnitViewController {}
+        """.write(to: auSource, atomically: true, encoding: .utf8)
+
+        try """
+        import AppStoreKit
+        @XPCService(
+            bundleID: "com.ars-tools.Forte.SolverXPC",
+            executableName: "ForteSolverXPC",
+            runLoopType: .dispatchMain,
+            sandboxed: true
+        )
+        enum SolverEntry {}
+        """.write(to: xpcSource, atomically: true, encoding: .utf8)
+
+        let description = SwiftPMBundleDescription(
+            packageDirectoryPath: tempDir.path,
+            targets: [
+                .init(
+                    productName: "ForteApp",
+                    moduleName: "App",
+                    targetDirectoryPath: appDir.path,
+                    sourceFilePaths: [appSource.path],
+                    role: .application
+                ),
+                .init(
+                    productName: "ForteInstrument",
+                    moduleName: "ForteInstrument",
+                    targetDirectoryPath: auDir.path,
+                    sourceFilePaths: [auSource.path],
+                    role: .audioUnitExtension
+                ),
+                .init(
+                    productName: "ForteSolverXPC",
+                    moduleName: "ForteSolverXPC",
+                    targetDirectoryPath: xpcDir.path,
+                    sourceFilePaths: [xpcSource.path],
+                    role: .xpcService
+                ),
+            ],
+            deploymentTarget: "15.0",
+            configuration: "release",
+            buildPlatform: .macOS
+        )
+
+        let generated = try SwiftPMProjectGenerator().generate(
+            description: description,
+            outputDirectoryURL: tempDir.appendingPathComponent("out-macos", isDirectory: true)
+        )
+        #expect(generated.appName == "Forte")
+        #expect(generated.buildPlatform == .macOS)
+        #expect(generated.bundleIdentifiers["ForteApp"] == "com.ars-tools.Forte")
+        #expect(generated.bundleIdentifiers["ForteInstrument"] == "com.ars-tools.Forte.Instrument")
+        #expect(generated.bundleIdentifiers["ForteSolverXPC"] == "com.ars-tools.Forte.SolverXPC")
+
+        let jobDir = generated.projectURL.deletingLastPathComponent()
+        let auPlist = try loadPlist(jobDir.appendingPathComponent("1-Info.plist"))
+        let auExt = try #require(auPlist["NSExtension"] as? [String: Any])
+        #expect(auExt["NSExtensionPointIdentifier"] as? String == "com.apple.AudioUnit-UI")
+        #expect(auExt["NSExtensionPrincipalClass"] as? String == "$(PRODUCT_MODULE_NAME).AudioUnitViewController")
+
+        let xpcPlist = try loadPlist(jobDir.appendingPathComponent("2-Info.plist"))
+        #expect(xpcPlist["CFBundlePackageType"] as? String == "XPC!")
+
+        let pbx = try String(contentsOf: generated.projectURL.appendingPathComponent("project.pbxproj"), encoding: .utf8)
+        #expect(pbx.contains("Embed App Extensions"))
+        #expect(pbx.contains("Embed XPC Services"))
+        #expect(pbx.contains("com.apple.product-type.xpc-service"))
+        #expect(pbx.contains("AD_HOC_CODE_SIGNING_ALLOWED"))
+
+        // Verify Mac Catalyst variant generation (without XPC)
+        var catalystDesc = description
+        catalystDesc.targets.removeLast()
+        catalystDesc.buildPlatform = .macCatalyst
+        catalystDesc.deploymentTarget = "17.0"
+        let catalystGen = try SwiftPMProjectGenerator().generate(
+            description: catalystDesc,
+            outputDirectoryURL: tempDir.appendingPathComponent("out-catalyst", isDirectory: true)
+        )
+        let catalystPBX = try String(
+            contentsOf: catalystGen.projectURL.appendingPathComponent("project.pbxproj"),
+            encoding: .utf8
+        )
+        #expect(catalystPBX.contains("<key>SUPPORTS_MACCATALYST</key>"))
+        #expect(catalystPBX.contains("<key>DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER</key>"))
+    }
 }
 
 private func makePlist(_ dictionary: [String: Any]) throws -> Data {

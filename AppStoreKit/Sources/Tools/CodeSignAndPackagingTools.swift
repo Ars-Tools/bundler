@@ -227,6 +227,10 @@ public struct XcodeBuildTool: Sendable {
         public var authentication: AuthenticationCredentials?
         /// Additional `KEY=VALUE` build settings forwarded to `xcodebuild archive`.
         public var buildSettings: [String: String]
+        /// Explicit destination override (for example Mac Catalyst or iOS Simulator).
+        public var destinationOverride: String?
+        /// Skip interactive Swift macro validation prompts during headless CLI builds.
+        public var skipMacroValidation: Bool
 
         public init(
             scheme: String,
@@ -241,7 +245,9 @@ public struct XcodeBuildTool: Sendable {
             derivedDataPath: String? = nil,
             clonedSourcePackagesDirPath: String? = nil,
             authentication: AuthenticationCredentials? = nil,
-            buildSettings: [String: String] = [:]
+            buildSettings: [String: String] = [:],
+            destinationOverride: String? = nil,
+            skipMacroValidation: Bool = false
         ) {
             self.scheme = scheme
             self.archivePath = archivePath
@@ -256,6 +262,8 @@ public struct XcodeBuildTool: Sendable {
             self.clonedSourcePackagesDirPath = clonedSourcePackagesDirPath
             self.authentication = authentication
             self.buildSettings = buildSettings
+            self.destinationOverride = destinationOverride
+            self.skipMacroValidation = skipMacroValidation
         }
     }
 
@@ -298,9 +306,12 @@ public struct XcodeBuildTool: Sendable {
         args += [
             "-scheme", request.scheme,
             "-configuration", request.configuration,
-            "-destination", request.platform.genericXcodeDestination,
+            "-destination", request.destinationOverride ?? request.platform.genericXcodeDestination,
             "-archivePath", request.archivePath,
         ]
+        if request.skipMacroValidation {
+            args.append("-skipMacroValidation")
+        }
         if let derivedDataPath = request.derivedDataPath, !derivedDataPath.isEmpty {
             args += ["-derivedDataPath", derivedDataPath]
         }
@@ -343,6 +354,74 @@ public struct XcodeBuildTool: Sendable {
         return try await executor.runChecked(
             CommandInvocation.xcrun(tool: "xcodebuild", arguments: args)
         )
+    }
+
+    /// Builds a generated SwiftPM Xcode project into a standalone `.app` bundle (with embedded `.appex`/`.xpc`).
+    public func buildGeneratedProject(
+        _ generated: SwiftPMGeneratedProject,
+        configuration: String,
+        workDirectoryURL: URL,
+        workingDirectoryPath: String? = nil
+    ) async throws -> URL {
+        let fm = FileManager.default
+        let jobDir = generated.projectURL.deletingLastPathComponent()
+        let productsDir = jobDir.appendingPathComponent("Products", isDirectory: true)
+        let buildConfig = configuration.lowercased() == "debug" ? "Debug" : "Release"
+
+        let localDestination: String = switch generated.buildPlatform {
+        case .macOS:
+            #if arch(arm64)
+            "platform=macOS,arch=arm64"
+            #else
+            generated.buildPlatform.xcodeDestination
+            #endif
+        case .macCatalyst:
+            #if arch(arm64)
+            "platform=macOS,variant=Mac Catalyst,arch=arm64"
+            #else
+            generated.buildPlatform.xcodeDestination
+            #endif
+        case .iOS, .iOSSimulator:
+            generated.buildPlatform.xcodeDestination
+        }
+
+        let args: [String] = [
+            "-project", generated.projectURL.path,
+            "-scheme", generated.schemeName,
+            "-configuration", buildConfig,
+            "-destination", localDestination,
+            "-skipMacroValidation",
+            "-derivedDataPath", workDirectoryURL.appendingPathComponent("DerivedData").path,
+            "-clonedSourcePackagesDirPath", workDirectoryURL.appendingPathComponent("SourcePackages").path,
+            "CONFIGURATION_BUILD_DIR=\(productsDir.path)",
+            "build",
+        ]
+        _ = try await executor.runChecked(
+            CommandInvocation.xcrun(
+                tool: "xcodebuild",
+                arguments: args,
+                workingDirectoryPath: workingDirectoryPath
+            )
+        )
+
+        let builtApp = productsDir.appendingPathComponent("\(generated.appName).app")
+        let expectedPlist = (generated.buildPlatform == .macOS || generated.buildPlatform == .macCatalyst)
+            ? builtApp.appendingPathComponent("Contents/Info.plist")
+            : builtApp.appendingPathComponent("Info.plist")
+        guard fm.fileExists(atPath: expectedPlist.path) else {
+            throw AppStoreValidationError.invalidConfiguration(
+                "Xcode did not produce expected bundle at \(builtApp.path)"
+            )
+        }
+
+        let finalBundle = workDirectoryURL.appendingPathComponent("\(generated.appName).app")
+        let staged = jobDir.appendingPathComponent("\(generated.appName).app")
+        if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
+        try fm.copyItem(at: builtApp, to: staged)
+        if fm.fileExists(atPath: finalBundle.path) { try fm.removeItem(at: finalBundle) }
+        try fm.moveItem(at: staged, to: finalBundle)
+        try? fm.removeItem(at: jobDir)
+        return finalBundle
     }
 
     private func xcodeAuthenticationFlags(for credentials: AuthenticationCredentials?) -> [String] {

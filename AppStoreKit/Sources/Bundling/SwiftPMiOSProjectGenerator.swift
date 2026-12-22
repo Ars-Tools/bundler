@@ -1,35 +1,40 @@
 import Foundation
 
-/// Result of generating a temporary Xcode project for a SwiftPM iOS app.
+public typealias SwiftPMProjectGenerator = SwiftPMiOSProjectGenerator
+public typealias SwiftPMGeneratedProject = SwiftPMiOSGeneratedProject
+
+/// Result of generating a temporary Xcode project for a SwiftPM application container.
 public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
     public var projectURL: URL
     public var schemeName: String
     public var appName: String
     public var targetNames: [String]
     public var bundleIdentifiers: [String: String]
+    public var buildPlatform: BundleBuildPlatform
 
     public init(
         projectURL: URL,
         schemeName: String,
         appName: String,
         targetNames: [String],
-        bundleIdentifiers: [String: String]
+        bundleIdentifiers: [String: String],
+        buildPlatform: BundleBuildPlatform = .iOS
     ) {
         self.projectURL = projectURL
         self.schemeName = schemeName
         self.appName = appName
         self.targetNames = targetNames
         self.bundleIdentifiers = bundleIdentifiers
+        self.buildPlatform = buildPlatform
     }
 }
 
-/// Generates a temporary native Xcode project from SwiftPM source/resource metadata.
+/// Generates a temporary native Xcode project from SwiftPM source, resource, and macro metadata.
 ///
-/// SwiftPM has no native iOS application bundle build outside `AppleProductTypes`,
-/// and `AppleProductTypes` does not support archive/export/signing. This generator
-/// produces the minimal `.xcodeproj` needed for `xcodebuild archive` and
-/// `xcodebuild -exportArchive` with Xcode's automatic signing, including embedded
-/// WidgetKit extensions and SwiftPM library dependencies/resources.
+/// Supports macOS (`AppKit`), Mac Catalyst (`UIKit`), iOS, and iOS Simulator applications
+/// with embedded App Extensions (AUv3 `com.apple.AudioUnit-UI`, WidgetKit
+/// `com.apple.widgetkit-extension`, or generic `.appex`) and macOS `.xpc` services, without
+/// requiring `AppleProductTypes` (`.iOSApplication`) or hand-maintained `.xcodeproj` files.
 public struct SwiftPMiOSProjectGenerator: Sendable {
     public init() {}
 
@@ -42,17 +47,22 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
     ) throws -> SwiftPMiOSGeneratedProject {
         guard !description.targets.isEmpty else {
             throw AppStoreValidationError.invalidConfiguration(
-                "SwiftPM iOS app description must contain at least an app target."
+                "SwiftPM app description must contain at least an application target."
             )
         }
-        guard description.targets.first?.isWidget == false else {
+        guard description.targets.first?.role == .application else {
             throw AppStoreValidationError.invalidConfiguration(
-                "The first SwiftPM iOS target must be the application target."
+                "The first SwiftPM target must be the application target."
             )
         }
-        guard description.targets.dropFirst().allSatisfy(\.isWidget) else {
+        guard description.targets.dropFirst().allSatisfy({ $0.role != .application }) else {
             throw AppStoreValidationError.invalidConfiguration(
-                "Only the first SwiftPM iOS target may be an application; remaining targets must be widgets."
+                "Only the first SwiftPM target may be an application; remaining targets must be extensions or XPC services."
+            )
+        }
+        if description.buildPlatform != .macOS, description.targets.dropFirst().contains(where: { $0.role == .xpcService }) {
+            throw AppStoreValidationError.invalidConfiguration(
+                "Embedded .xpc services are only supported when building for macOS."
             )
         }
         guard
@@ -67,14 +77,18 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
         }
         guard ["debug", "release"].contains(description.configuration.lowercased()) else {
             throw AppStoreValidationError.invalidConfiguration(
-                "SwiftPM iOS configuration must be debug or release."
+                "SwiftPM configuration must be debug or release."
             )
         }
 
         let files = FileManager.default
+        let scanner = MacroMetadataScanner()
+        let inferredCDefines = Self.extractCDefinesFromPackageManifest(
+            at: URL(fileURLWithPath: description.packageDirectoryPath).appendingPathComponent("Package.swift")
+        )
         try files.createDirectory(at: outputDirectoryURL, withIntermediateDirectories: true)
         let job = outputDirectoryURL.appendingPathComponent(
-            "SwiftPMiOSProject-\(UUID().uuidString)",
+            "SwiftPMProject-\(UUID().uuidString)",
             isDirectory: true
         )
         try files.createDirectory(at: job, withIntermediateDirectories: true)
@@ -84,6 +98,8 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
         let productsGroup = project.add(["isa": "PBXGroup", "name": "Products", "children": [String](), "sourceTree": "<group>"])
         var targets = [String]()
         var productRefs = [String]()
+        var appExProductRefs = [String]()
+        var xpcProductRefs = [String]()
         var identifiers = Set<String>()
         var outputNames = Set<String>()
         var bundleIdentifiers: [String: String] = [:]
@@ -93,19 +109,19 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
         var packageReferences = [String: String]()
 
         for (index, item) in description.targets.enumerated() {
-            let isWidget = index > 0
-            let plistURL = URL(fileURLWithPath: item.infoPlistPath)
-            guard
-                let plistData = try? Data(contentsOf: plistURL),
-                var plist = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
-            else {
-                throw AppStoreValidationError.invalidConfiguration(
-                    "Unable to read Info.plist for target '\(item.productName)': \(plistURL.path)"
-                )
-            }
+            let isApp = index == 0
+            let scanned = scanner.scanFiles(item.sourceFilePaths)
+            let resolved = try resolvePlistAndEntitlements(
+                for: item,
+                scanned: scanned,
+                isApp: isApp
+            )
+            var plist = resolved.plist
+            var role = resolved.effectiveRole
+
             guard
                 let name = plist["CFBundleExecutable"] as? String,
-                validIOSName(name),
+                validBundleExecutableName(name),
                 let identifier = plist["CFBundleIdentifier"] as? String,
                 identifier.range(
                     of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#,
@@ -113,16 +129,17 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 ) != nil
             else {
                 throw AppStoreValidationError.invalidConfiguration(
-                    "iOS Info.plist for '\(item.productName)' needs a literal CFBundleExecutable (letters, digits, underscore or hyphen) and reverse-DNS CFBundleIdentifier."
+                    "Info.plist or macro metadata for '\(item.productName)' needs a literal CFBundleExecutable (letters, digits, underscore or hyphen) and reverse-DNS CFBundleIdentifier."
                 )
             }
             guard outputNames.insert(name).inserted else {
                 throw AppStoreValidationError.invalidConfiguration(
-                    "App and widget executable names and bundle identifiers must be unique."
+                    "Application, extension, and XPC executable names and bundle identifiers must be unique."
                 )
             }
+
             var finalIdentifier = identifier
-            if isWidget {
+            if !isApp {
                 if let bundleIdentifierOverride,
                     originalAppIdentifier != bundleIdentifierOverride.rawValue,
                     identifier.hasPrefix(originalAppIdentifier + ".")
@@ -130,24 +147,19 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                     finalIdentifier = bundleIdentifierOverride.rawValue
                         + String(identifier.dropFirst(originalAppIdentifier.count))
                 }
-                guard
-                    finalIdentifier.hasPrefix(appIdentifier + "."),
-                    let ext = plist["NSExtension"] as? [String: Any],
-                    ext["NSExtensionPointIdentifier"] as? String == "com.apple.widgetkit-extension",
-                    ext["NSExtensionPrincipalClass"] == nil,
-                    ext["NSExtensionMainStoryboard"] == nil
-                else {
+                guard finalIdentifier.hasPrefix(appIdentifier + ".") else {
                     throw AppStoreValidationError.invalidConfiguration(
-                        "Widget Info.plist must use an app-prefixed bundle ID and NSExtensionPointIdentifier = com.apple.widgetkit-extension without principal class/storyboard."
+                        "Embedded target '\(item.productName)' must use an app-prefixed bundle ID (\(appIdentifier).<suffix>); got '\(finalIdentifier)'."
                     )
                 }
+                try validateEmbeddedMetadata(role: &role, plist: &plist, targetName: item.productName)
             } else {
                 originalAppIdentifier = identifier
                 appIdentifier = identifier
                 appName = name
                 guard plist["NSExtension"] == nil else {
                     throw AppStoreValidationError.invalidConfiguration(
-                        "An app Info.plist cannot declare NSExtension."
+                        "An application Info.plist cannot declare NSExtension."
                     )
                 }
                 if let bundleIdentifierOverride {
@@ -157,11 +169,11 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             }
             guard identifiers.insert(finalIdentifier).inserted else {
                 throw AppStoreValidationError.invalidConfiguration(
-                    "App and widget executable names and bundle identifiers must be unique."
+                    "Application, extension, and XPC executable names and bundle identifiers must be unique."
                 )
             }
 
-            let packageType = isWidget ? "XPC!" : "APPL"
+            let packageType = isApp ? "APPL" : "XPC!"
             if let declared = plist["CFBundlePackageType"] as? String, declared != packageType {
                 throw AppStoreValidationError.invalidConfiguration(
                     "\(item.productName) must declare CFBundlePackageType = \(packageType)."
@@ -175,10 +187,18 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 plist["CFBundleShortVersionString"] = versionOverride.shortVersion
                 plist["CFBundleVersion"] = versionOverride.buildVersion
             }
-            if !isWidget {
-                plist["UILaunchScreen"] = plist["UILaunchScreen"] ?? [String: Any]()
-                plist["UISupportedInterfaceOrientations"] =
-                    plist["UISupportedInterfaceOrientations"] ?? ["UIInterfaceOrientationPortrait"]
+            if isApp {
+                if description.buildPlatform == .macOS {
+                    plist["NSHighResolutionCapable"] = plist["NSHighResolutionCapable"] ?? true
+                } else {
+                    plist["UILaunchScreen"] = plist["UILaunchScreen"] ?? [String: Any]()
+                    plist["UISupportedInterfaceOrientations"] =
+                        plist["UISupportedInterfaceOrientations"] ?? [
+                            "UIInterfaceOrientationPortrait",
+                            "UIInterfaceOrientationLandscapeLeft",
+                            "UIInterfaceOrientationLandscapeRight",
+                        ]
+                }
             }
             plist["CFBundleIdentifier"] = finalIdentifier
             bundleIdentifiers[item.productName] = finalIdentifier
@@ -193,7 +213,7 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 item.sourceFilePaths.allSatisfy({ URL(fileURLWithPath: $0).pathExtension == "swift" })
             else {
                 throw AppStoreValidationError.invalidConfiguration(
-                    "iOS entry target '\(item.productName)' must contain Swift source files."
+                    "Entry target '\(item.productName)' must contain Swift source files."
                 )
             }
             for sourcePath in item.sourceFilePaths {
@@ -214,14 +234,14 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 for resource in resources.sorted(by: { $0.path < $1.path }) {
                     let directory = (try resource.resourceValues(forKeys: [.isDirectoryKey])).isDirectory == true
                     guard
-                        !["Info.plist", "Entitlements.plist", "_CodeSignature", "PlugIns", "Frameworks"].contains(
+                        !["Info.plist", "Entitlements.plist", "_CodeSignature", "PlugIns", "XPCServices", "Frameworks"].contains(
                             resource.lastPathComponent
                         ),
                         resource.lastPathComponent != name,
                         resource.pathExtension != "lproj"
                     else {
                         throw AppStoreValidationError.invalidConfiguration(
-                            "Unsupported or reserved entry in iOS Resources: \(resource.lastPathComponent)"
+                            "Unsupported or reserved entry in Resources: \(resource.lastPathComponent)"
                         )
                     }
                     let type = resource.pathExtension == "xcassets" ? "folder.assetcatalog" : (directory ? "folder" : "file")
@@ -271,13 +291,49 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             let sourcePhase = project.phase("PBXSourcesBuildPhase", files: sourceBuildFiles)
             let resourcePhase = project.phase("PBXResourcesBuildPhase", files: resourceBuildFiles)
             let frameworkPhase = project.phase("PBXFrameworksBuildPhase", files: frameworkFiles)
+
+            let explicitFileType: String
+            let wrapperSuffix: String
+            let xcodeProductType: String
+            switch role {
+            case .application:
+                explicitFileType = "wrapper.application"
+                wrapperSuffix = ".app"
+                xcodeProductType = "com.apple.product-type.application"
+            case .xpcService:
+                explicitFileType = "wrapper.xpc-service"
+                wrapperSuffix = ".xpc"
+                xcodeProductType = "com.apple.product-type.xpc-service"
+            case .widgetExtension, .audioUnitExtension, .appExtension:
+                explicitFileType = "wrapper.app-extension"
+                wrapperSuffix = ".appex"
+                xcodeProductType = "com.apple.product-type.app-extension"
+            }
+
             let productRef = project.add([
                 "isa": "PBXFileReference",
-                "explicitFileType": isWidget ? "wrapper.app-extension" : "wrapper.application",
-                "path": name + (isWidget ? ".appex" : ".app"),
+                "explicitFileType": explicitFileType,
+                "path": name + wrapperSuffix,
                 "sourceTree": "BUILT_PRODUCTS_DIR",
             ])
             productRefs.append(productRef)
+            if role == .xpcService {
+                xpcProductRefs.append(productRef)
+            } else if role.isAppExtension {
+                appExProductRefs.append(productRef)
+            }
+
+            let hasMainSwift = item.sourceFilePaths.contains {
+                URL(fileURLWithPath: $0).lastPathComponent == "main.swift"
+            }
+            var swiftFlags = ["$(inherited)"]
+            if !hasMainSwift {
+                swiftFlags.append("-parse-as-library")
+            }
+            var seenDefines = Set<String>()
+            for def in (item.cDefines + inferredCDefines) where seenDefines.insert(def).inserted {
+                swiftFlags += ["-Xcc", "-D\(def)"]
+            }
 
             var settings: [String: Any] = [
                 "PRODUCT_NAME": name,
@@ -285,53 +341,109 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 "PRODUCT_BUNDLE_IDENTIFIER": finalIdentifier,
                 "INFOPLIST_FILE": generatedPlist.path,
                 "GENERATE_INFOPLIST_FILE": "NO",
-                "IPHONEOS_DEPLOYMENT_TARGET": description.deploymentTarget,
-                "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
-                "TARGETED_DEVICE_FAMILY": "1,2",
-                "SDKROOT": "iphoneos",
                 "SWIFT_VERSION": "6.0",
                 "CLANG_ENABLE_MODULES": "YES",
                 "SWIFT_ACTIVE_COMPILATION_CONDITIONS": (["$(inherited)", "SWIFT_PACKAGE"] + item.compilationConditions)
                     .joined(separator: " "),
-                "OTHER_SWIFT_FLAGS": ["$(inherited)", "-parse-as-library"],
+                "OTHER_SWIFT_FLAGS": swiftFlags,
                 "OTHER_LDFLAGS": ["$(inherited)"]
                     + item.linkedLibraries.map { "-l" + $0 }
                     + item.linkedFrameworks.flatMap { ["-framework", $0] },
-                "LD_RUNPATH_SEARCH_PATHS": [
-                    "$(inherited)",
-                    "@executable_path/Frameworks",
-                    "@executable_path/../../Frameworks",
-                ],
-                "SKIP_INSTALL": isWidget ? "YES" : "NO",
-                "APPLICATION_EXTENSION_API_ONLY": isWidget ? "YES" : "NO",
-                "CODE_SIGN_STYLE": "Automatic",
+                "SKIP_INSTALL": isApp ? "NO" : "YES",
+                "APPLICATION_EXTENSION_API_ONLY": role.isAppExtension ? "YES" : "NO",
                 "CODE_SIGNING_ALLOWED": "YES",
                 "SWIFT_OPTIMIZATION_LEVEL": description.configuration.lowercased() == "debug" ? "-Onone" : "-O",
                 "MARKETING_VERSION": plist["CFBundleShortVersionString"] as? String ?? "1.0",
                 "CURRENT_PROJECT_VERSION": plist["CFBundleVersion"] as? String ?? "1",
             ]
-            if let teamID {
-                settings["DEVELOPMENT_TEAM"] = teamID.rawValue
+
+            switch description.buildPlatform {
+            case .macOS:
+                settings["SDKROOT"] = "macosx"
+                settings["SUPPORTED_PLATFORMS"] = "macosx"
+                settings["MACOSX_DEPLOYMENT_TARGET"] = description.deploymentTarget
+                if let major = Int(description.deploymentTarget.split(separator: ".").first ?? ""), major >= 27 {
+                    settings["ARCHS"] = "arm64"
+                }
+                if description.configuration.lowercased() == "debug" {
+                    settings["ONLY_ACTIVE_ARCH"] = "YES"
+                }
+                settings["COMBINE_HIDPI_IMAGES"] = "YES"
+                settings["LD_RUNPATH_SEARCH_PATHS"] = isApp
+                    ? ["$(inherited)", "@executable_path/../Frameworks"]
+                    : ["$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks"]
+            case .macCatalyst:
+                settings["SDKROOT"] = "macosx"
+                settings["SUPPORTED_PLATFORMS"] = "macosx iphoneos iphonesimulator"
+                settings["SUPPORTS_MACCATALYST"] = "YES"
+                settings["DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER"] = "NO"
+                settings["TARGETED_DEVICE_FAMILY"] = "1,2"
+                settings["IPHONEOS_DEPLOYMENT_TARGET"] = description.deploymentTarget
+                if let major = Int(description.deploymentTarget.split(separator: ".").first ?? ""), major >= 27 {
+                    settings["ARCHS"] = "arm64"
+                }
+                if description.configuration.lowercased() == "debug" {
+                    settings["ONLY_ACTIVE_ARCH"] = "YES"
+                }
+                settings["LD_RUNPATH_SEARCH_PATHS"] = isApp
+                    ? ["$(inherited)", "@executable_path/../Frameworks"]
+                    : ["$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks"]
+            case .iOS, .iOSSimulator:
+                settings["SDKROOT"] = "iphoneos"
+                settings["SUPPORTED_PLATFORMS"] = "iphoneos iphonesimulator"
+                settings["TARGETED_DEVICE_FAMILY"] = "1,2"
+                settings["IPHONEOS_DEPLOYMENT_TARGET"] = description.deploymentTarget
+                settings["LD_RUNPATH_SEARCH_PATHS"] = [
+                    "$(inherited)",
+                    "@executable_path/Frameworks",
+                    "@executable_path/../../Frameworks",
+                ]
             }
-            if let entitlementsPath = item.entitlementsPath, !entitlementsPath.isEmpty {
-                let entitlementsURL = URL(fileURLWithPath: entitlementsPath)
+
+            if let teamID, description.buildPlatform != .iOSSimulator {
+                settings["CODE_SIGN_STYLE"] = "Automatic"
+                settings["DEVELOPMENT_TEAM"] = teamID.rawValue
+                if description.buildPlatform == .macOS || description.buildPlatform == .macCatalyst {
+                    settings["ENABLE_HARDENED_RUNTIME"] = "YES"
+                }
+            } else if description.buildPlatform == .iOSSimulator {
+                settings["CODE_SIGN_STYLE"] = "Automatic"
+                settings["CODE_SIGN_IDENTITY"] = "-"
+            } else if description.buildPlatform == .iOS {
+                settings["CODE_SIGN_STYLE"] = "Automatic"
+            } else {
+                settings["CODE_SIGN_STYLE"] = "Manual"
+                settings["CODE_SIGN_IDENTITY"] = "-"
+                settings["AD_HOC_CODE_SIGNING_ALLOWED"] = "YES"
+            }
+
+            if let explicitEntitlementsPath = item.entitlementsPath, !explicitEntitlementsPath.isEmpty {
+                let entitlementsURL = URL(fileURLWithPath: explicitEntitlementsPath)
                 guard files.fileExists(atPath: entitlementsURL.path) else {
                     throw AppStoreValidationError.invalidConfiguration(
-                        "Entitlements.plist not found for '\(item.productName)': \(entitlementsPath)"
+                        "Entitlements.plist not found for '\(item.productName)': \(explicitEntitlementsPath)"
                     )
                 }
                 _ = try PropertyListSerialization.propertyList(
                     from: Data(contentsOf: entitlementsURL),
                     format: nil
                 )
-                settings["CODE_SIGN_ENTITLEMENTS"] = entitlementsPath
+                settings["CODE_SIGN_ENTITLEMENTS"] = explicitEntitlementsPath
+            } else if !resolved.synthesizedEntitlements.isEmpty {
+                let entURL = job.appendingPathComponent("\(index)-Entitlements.plist")
+                try PropertyListSerialization.data(
+                    fromPropertyList: resolved.synthesizedEntitlements,
+                    format: .xml,
+                    options: 0
+                ).write(to: entURL)
+                settings["CODE_SIGN_ENTITLEMENTS"] = entURL.path
             }
 
             let target = project.add([
                 "isa": "PBXNativeTarget",
                 "name": item.productName,
                 "productName": name,
-                "productType": isWidget ? "com.apple.product-type.app-extension" : "com.apple.product-type.application",
+                "productType": xcodeProductType,
                 "productReference": productRef,
                 "buildConfigurationList": project.configurations(settings),
                 "buildPhases": [sourcePhase, frameworkPhase, resourcePhase],
@@ -342,14 +454,14 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             targets.append(target)
         }
 
-        let embedFiles = productRefs.dropFirst().map {
-            project.add([
-                "isa": "PBXBuildFile",
-                "fileRef": $0,
-                "settings": ["ATTRIBUTES": ["RemoveHeadersOnCopy"]],
-            ])
-        }
-        if !embedFiles.isEmpty {
+        if !appExProductRefs.isEmpty {
+            let embedFiles = appExProductRefs.map {
+                project.add([
+                    "isa": "PBXBuildFile",
+                    "fileRef": $0,
+                    "settings": ["ATTRIBUTES": ["RemoveHeadersOnCopy"]],
+                ])
+            }
             let embed = project.add([
                 "isa": "PBXCopyFilesBuildPhase",
                 "buildActionMask": 2147483647,
@@ -362,6 +474,28 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             let phases = project.objects[targets[0]]?["buildPhases"] as! [String]
             project.objects[targets[0]]?["buildPhases"] = phases + [embed]
         }
+
+        if !xpcProductRefs.isEmpty {
+            let embedXPCFiles = xpcProductRefs.map {
+                project.add([
+                    "isa": "PBXBuildFile",
+                    "fileRef": $0,
+                    "settings": ["ATTRIBUTES": ["RemoveHeadersOnCopy"]],
+                ])
+            }
+            let embedXPC = project.add([
+                "isa": "PBXCopyFilesBuildPhase",
+                "buildActionMask": 2147483647,
+                "dstPath": "$(CONTENTS_FOLDER_PATH)/XPCServices",
+                "dstSubfolderSpec": 16,
+                "files": embedXPCFiles,
+                "name": "Embed XPC Services",
+                "runOnlyForDeploymentPostprocessing": 0,
+            ])
+            let phases = project.objects[targets[0]]?["buildPhases"] as! [String]
+            project.objects[targets[0]]?["buildPhases"] = phases + [embedXPC]
+        }
+
         let targetDependencies = targets.dropFirst().map {
             project.add(["isa": "PBXTargetDependency", "target": $0])
         }
@@ -399,23 +533,181 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
           <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="NO"/>
         </Scheme>
         """
-        try scheme.write(
-            to: schemes.appendingPathComponent("Bundler.xcscheme"),
-            atomically: true,
-            encoding: .utf8
-        )
+        try scheme.write(to: schemes.appendingPathComponent("Bundler.xcscheme"), atomically: true, encoding: .utf8)
 
         return SwiftPMiOSGeneratedProject(
             projectURL: xcodeProject,
             schemeName: "Bundler",
             appName: appName,
             targetNames: description.targets.map(\.productName),
-            bundleIdentifiers: bundleIdentifiers
+            bundleIdentifiers: bundleIdentifiers,
+            buildPlatform: description.buildPlatform
         )
     }
 
-    private func validIOSName(_ value: String) -> Bool {
+    // MARK: - Metadata Resolution & Validation
+
+    private struct ResolvedTargetMetadata {
+        var plist: [String: Any]
+        var synthesizedEntitlements: [String: Any]
+        var effectiveRole: SwiftPMBundleDescription.TargetRole
+    }
+
+    private func resolvePlistAndEntitlements(
+        for item: SwiftPMBundleDescription.Target,
+        scanned: [ScannedMacroMetadata],
+        isApp: Bool
+    ) throws -> ResolvedTargetMetadata {
+        var diskPlist: [String: Any]?
+        if !item.infoPlistPath.isEmpty {
+            let plistURL = URL(fileURLWithPath: item.infoPlistPath)
+            guard
+                let plistData = try? Data(contentsOf: plistURL),
+                let parsed = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
+            else {
+                throw AppStoreValidationError.invalidConfiguration(
+                    "Unable to read Info.plist for target '\(item.productName)': \(plistURL.path)"
+                )
+            }
+            diskPlist = parsed
+        }
+
+        var macroPlist: [String: Any]?
+        var macroEntitlements: [String: Any] = [:]
+        var inferredRole = item.role
+
+        for entry in scanned {
+            switch entry {
+            case .application(let desc, _) where isApp:
+                var info = desc.infoPlist(displayName: desc.displayName ?? desc.executableName ?? item.productName)
+                if desc.executableName == nil {
+                    info.executableName = item.productName
+                }
+                macroPlist = info.propertyListDictionary()
+                macroEntitlements = desc.entitlementsDictionary()
+                inferredRole = .application
+            case .audioUnitExtension(let desc, _) where !isApp:
+                macroPlist = desc.infoPlistDictionary(defaultExecutableName: item.productName)
+                macroEntitlements = desc.entitlementsDictionary()
+                inferredRole = .audioUnitExtension
+            case .widgetExtension(let desc, _) where !isApp:
+                macroPlist = desc.infoPlistDictionary(defaultExecutableName: item.productName)
+                macroEntitlements = desc.entitlementsDictionary()
+                inferredRole = .widgetExtension
+            case .xpcService(let desc, _) where !isApp:
+                macroPlist = desc.infoPlistDictionary(defaultExecutableName: item.productName)
+                macroEntitlements = desc.entitlementsDictionary()
+                inferredRole = .xpcService
+            default:
+                continue
+            }
+            break
+        }
+
+        guard diskPlist != nil || macroPlist != nil else {
+            throw AppStoreValidationError.invalidConfiguration(
+                "No Info.plist file or @AppStoreApplication/@AudioUnitExtension/@WidgetExtension/@XPCService macro found for target '\(item.productName)'."
+            )
+        }
+
+        var merged = macroPlist ?? [:]
+        if let diskPlist {
+            for (k, v) in diskPlist {
+                merged[k] = v
+            }
+        }
+        return ResolvedTargetMetadata(
+            plist: merged,
+            synthesizedEntitlements: macroEntitlements,
+            effectiveRole: inferredRole
+        )
+    }
+
+    private func validateEmbeddedMetadata(
+        role: inout SwiftPMBundleDescription.TargetRole,
+        plist: inout [String: Any],
+        targetName: String
+    ) throws {
+        if role == .xpcService {
+            guard plist["NSExtension"] == nil else {
+                throw AppStoreValidationError.invalidConfiguration(
+                    "XPC service '\(targetName)' Info.plist must not declare NSExtension."
+                )
+            }
+            if plist["XPCService"] == nil {
+                plist["XPCService"] = ["ServiceType": "Application"]
+            }
+            return
+        }
+
+        guard
+            let ext = plist["NSExtension"] as? [String: Any],
+            let pointID = ext["NSExtensionPointIdentifier"] as? String,
+            !pointID.isEmpty
+        else {
+            throw AppStoreValidationError.invalidConfiguration(
+                "Extension '\(targetName)' Info.plist must declare NSExtension.NSExtensionPointIdentifier."
+            )
+        }
+
+        if pointID == "com.apple.widgetkit-extension" || role == .widgetExtension {
+            guard
+                pointID == "com.apple.widgetkit-extension",
+                ext["NSExtensionPrincipalClass"] == nil,
+                ext["NSExtensionMainStoryboard"] == nil
+            else {
+                throw AppStoreValidationError.invalidConfiguration(
+                    "Widget Info.plist must use an app-prefixed bundle ID and NSExtensionPointIdentifier = com.apple.widgetkit-extension without principal class/storyboard."
+                )
+            }
+            role = .widgetExtension
+        } else if pointID == "com.apple.AudioUnit-UI" || pointID == "com.apple.AudioUnit" || role == .audioUnitExtension {
+            guard
+                let principal = ext["NSExtensionPrincipalClass"] as? String,
+                !principal.isEmpty,
+                let attrs = ext["NSExtensionAttributes"] as? [String: Any],
+                let components = attrs["AudioComponents"] as? [[String: Any]],
+                !components.isEmpty
+            else {
+                throw AppStoreValidationError.invalidConfiguration(
+                    "AudioUnit extension '\(targetName)' Info.plist must declare NSExtensionPrincipalClass and a non-empty NSExtensionAttributes.AudioComponents array."
+                )
+            }
+            role = .audioUnitExtension
+        } else {
+            role = .appExtension
+        }
+    }
+
+    private func validBundleExecutableName(_ value: String) -> Bool {
         value.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
+    }
+
+    private static func extractCDefinesFromPackageManifest(at manifestURL: URL) -> [String] {
+        guard let text = try? String(contentsOf: manifestURL, encoding: .utf8) else {
+            return []
+        }
+        let pattern = #"\.define\(\s*"([A-Za-z_][A-Za-z0-9_]*)"(?:\s*,\s*to:\s*"([^"]*)")?\s*\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return []
+        }
+        var results: [String] = []
+        var seen = Set<String>()
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        for match in matches {
+            guard let nameRange = Range(match.range(at: 1), in: text) else { continue }
+            let name = String(text[nameRange])
+            let entry: String
+            if match.range(at: 2).location != NSNotFound, let valRange = Range(match.range(at: 2), in: text) {
+                entry = "\(name)=\(text[valRange])"
+            } else {
+                entry = name
+            }
+            if seen.insert(entry).inserted {
+                results.append(entry)
+            }
+        }
+        return results
     }
 }
 
@@ -432,23 +724,13 @@ private final class PBXProjectWriter {
     }
 
     func file(_ url: URL, type: String) -> String {
-        let id = add([
-            "isa": "PBXFileReference",
-            "lastKnownFileType": type,
-            "path": url.path,
-            "sourceTree": "<absolute>",
-        ])
+        let id = add(["isa": "PBXFileReference", "lastKnownFileType": type, "path": url.path, "sourceTree": "<absolute>"])
         fileReferences.append(id)
         return id
     }
 
     func phase(_ isa: String, files: [String]) -> String {
-        add([
-            "isa": isa,
-            "buildActionMask": 2147483647,
-            "files": files,
-            "runOnlyForDeploymentPostprocessing": 0,
-        ])
+        add(["isa": isa, "buildActionMask": 2147483647, "files": files, "runOnlyForDeploymentPostprocessing": 0])
     }
 
     func configurations(_ settings: [String: Any]) -> String {

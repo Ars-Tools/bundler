@@ -15,6 +15,50 @@ import Testing
 )
 struct DemoAppSpec {}
 
+@AppStoreApplication(
+    bundleID: "com.ars-tools.Forte",
+    version: "1.0.0",
+    build: "1",
+    platform: .macOS,
+    category: "public.app-category.music",
+    executableName: "Forte",
+    displayName: "Forte",
+    appGroups: ["group.com.ars-tools.Forte"],
+    extensions: ["Forte.Instrument"],
+    xpcServices: ["ForteXPC"]
+)
+struct ForteAppMacroSpec {}
+
+@AudioUnitExtension(
+    bundleID: "com.ars-tools.Forte.Instrument",
+    displayName: "Forte Instrument",
+    name: "Ars: Forte Physical Piano",
+    type: .musicDevice,
+    subtype: "frte",
+    manufacturer: "ArsT",
+    version: "1.2.3",
+    build: "7",
+    appGroups: ["group.com.ars-tools.Forte"]
+)
+final class SampleAudioUnitViewController {}
+
+@XPCService(
+    bundleID: "com.ars-tools.Forte.XPC",
+    executableName: "ForteXPC",
+    serviceType: .application,
+    runLoopType: .dispatchMain,
+    sandboxed: true
+)
+struct SampleXPCServiceSpec {}
+
+@LoadableBundle(
+    bundleID: "com.ars-tools.HALDriver",
+    executableName: "ArsDriver",
+    packageType: "BNDL",
+    xpcServices: ["DriverXPC"]
+)
+struct SampleDriverBundleSpec {}
+
 @Suite("Live Macro & Model Tests")
 struct ModelsAndConfigTests {
     @Test("Live compiled macros produce expected values")
@@ -142,5 +186,41 @@ struct ModelsAndConfigTests {
         #expect(plist["CFBundleIdentifier"] as? String == "com.example.demoapp")
         #expect(plist["CFBundleShortVersionString"] as? String == "1.4.2")
         #expect(plist["CFBundleVersion"] as? String == "88")
+    }
+
+    @Test("AUv3, XPC, LoadableBundle, and extended AppStoreApplication macros synthesize complete plists")
+    func bundleAndExtensionMacroDescriptors() {
+        #expect(ForteAppMacroSpec.extensions == ["Forte.Instrument"])
+        #expect(ForteAppMacroSpec.xpcServices == ["ForteXPC"])
+        #expect(ForteAppMacroSpec.appGroups == ["group.com.ars-tools.Forte"])
+        let appEnt = ForteAppMacroSpec.deploymentDescriptor.entitlementsDictionary(appSandbox: true)
+        #expect(appEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(appEnt["com.apple.security.application-groups"] as? [String] == ["group.com.ars-tools.Forte"])
+
+        let auDesc = SampleAudioUnitViewController.audioUnitDescriptor
+        // 1.2.3 => (1 << 16) | (2 << 8) | 3 = 66051
+        #expect(auDesc.componentVersionInteger == 66_051)
+        let auPlist = auDesc.infoPlistDictionary(defaultExecutableName: "ForteInstrument")
+        #expect(auPlist["CFBundlePackageType"] as? String == "XPC!")
+        #expect(auPlist["ForteAppGroupIdentifier"] as? String == "group.com.ars-tools.Forte")
+        let nsExt = auPlist["NSExtension"] as? [String: Any]
+        #expect(nsExt?["NSExtensionPointIdentifier"] as? String == "com.apple.AudioUnit-UI")
+        #expect(nsExt?["NSExtensionPrincipalClass"] as? String == "$(PRODUCT_MODULE_NAME).SampleAudioUnitViewController")
+        let comps = (nsExt?["NSExtensionAttributes"] as? [String: Any])?["AudioComponents"] as? [[String: Any]]
+        #expect(comps?.first?["type"] as? String == "aumu")
+        #expect(comps?.first?["subtype"] as? String == "frte")
+        #expect(comps?.first?["manufacturer"] as? String == "ArsT")
+        #expect(comps?.first?["version"] as? Int == 66_051)
+
+        let xpcPlist = SampleXPCServiceSpec.xpcServiceDescriptor.infoPlistDictionary()
+        #expect(xpcPlist["CFBundlePackageType"] as? String == "XPC!")
+        let xpcDict = xpcPlist["XPCService"] as? [String: Any]
+        #expect(xpcDict?["ServiceType"] as? String == "Application")
+        #expect(xpcDict?["RunLoopType"] as? String == "dispatch_main")
+
+        let bndlPlist = SampleDriverBundleSpec.loadableBundleDescriptor.infoPlistDictionary()
+        #expect(bndlPlist["CFBundlePackageType"] as? String == "BNDL")
+        #expect(bndlPlist["CFBundleExecutable"] as? String == "ArsDriver")
+        #expect(SampleDriverBundleSpec.loadableBundleDescriptor.xpcServices == ["DriverXPC"])
     }
 }
