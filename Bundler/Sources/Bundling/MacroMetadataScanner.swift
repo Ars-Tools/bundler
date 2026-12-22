@@ -46,6 +46,7 @@ public struct MacroMetadataScanner: Sendable {
         let cleaned = Self.stripCommentsPreservingStrings(source)
         let chars = Array(cleaned)
         let macroNames: Set<String> = [
+            "Application",
             "AppStoreApplication",
             "AudioUnitExtension",
             "WidgetExtension",
@@ -105,7 +106,7 @@ public struct MacroMetadataScanner: Sendable {
         typeName: String
     ) -> ScannedMacroMetadata? {
         switch macroName {
-        case "AppStoreApplication":
+        case "Application", "AppStoreApplication":
             guard
                 let rawBundle = args["bundleID"]?.stringValue,
                 let rawVer = args["version"]?.stringValue,

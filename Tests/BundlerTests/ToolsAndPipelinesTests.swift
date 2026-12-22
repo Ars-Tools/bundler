@@ -1,4 +1,4 @@
-import AppStoreKit
+import Bundler
 import Foundation
 import Testing
 
@@ -603,9 +603,9 @@ struct ToolsAndPipelinesTests {
         let xpcSource = xpcDir.appendingPathComponent("Worker.swift")
 
         try """
-        import AppStoreKit
-        // Comment with @AppStoreApplication(bundleID: "ignored.comment", version: "0", build: "0")
-        @AppStoreApplication(
+        import Bundler
+        // Comment with @Application(bundleID: "ignored.comment", version: "0", build: "0")
+        @Application(
             bundleID: "com.ars-tools.Forte",
             version: "1.0.0",
             build: "5",
@@ -620,7 +620,7 @@ struct ToolsAndPipelinesTests {
         """.write(to: appSource, atomically: true, encoding: .utf8)
 
         try """
-        import AppStoreKit
+        import Bundler
         @AudioUnitExtension(
             bundleID: "com.ars-tools.Forte.Instrument",
             displayName: "Forte Instrument",
@@ -636,7 +636,7 @@ struct ToolsAndPipelinesTests {
         """.write(to: auSource, atomically: true, encoding: .utf8)
 
         try """
-        import AppStoreKit
+        import Bundler
         @XPCService(
             bundleID: "com.ars-tools.Forte.SolverXPC",
             executableName: "ForteSolverXPC",

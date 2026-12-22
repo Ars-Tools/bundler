@@ -1,4 +1,4 @@
-import AppStoreKit
+import Bundler
 import ArgumentParser
 import Foundation
 
@@ -620,7 +620,7 @@ struct StoreCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "Store",
         abstract: "App Store Connect release, notarization, and signing helper CLI.",
-        version: AppStoreKitInfo.version,
+        version: BundlerInfo.version,
         subcommands: [
             UploadCommand.self,
             ValidateCommand.self,

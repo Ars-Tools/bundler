@@ -2,7 +2,7 @@ import SwiftCompilerPlugin
 import SwiftSyntaxMacros
 
 @main
-struct AppStoreMacrosPlugin: CompilerPlugin {
+struct BundlerMacrosPlugin: CompilerPlugin {
     let providingMacros: [Macro.Type] = [
         BundleIDMacro.self,
         TeamIDMacro.self,

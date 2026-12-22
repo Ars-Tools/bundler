@@ -1,4 +1,4 @@
-import AppStoreKit
+import Bundler
 import Foundation
 import Testing
 

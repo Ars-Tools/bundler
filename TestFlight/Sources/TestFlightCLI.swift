@@ -1,4 +1,4 @@
-import AppStoreKit
+import Bundler
 import ArgumentParser
 import Foundation
 
@@ -533,7 +533,7 @@ struct TestFlightCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "TestFlight",
         abstract: "TestFlight build validation, upload, and beta metadata helper CLI.",
-        version: AppStoreKitInfo.version,
+        version: BundlerInfo.version,
         subcommands: [
             DeployCommand.self,
             TestFlightValidateCommand.self,

@@ -1,5 +1,5 @@
-import AppStoreKit
-import AppStoreMacros
+import Bundler
+import BundlerMacros
 import SwiftSyntax
 import SwiftSyntaxMacroExpansion
 import SwiftSyntaxMacros
@@ -11,6 +11,10 @@ final class MacroExpansionTests: XCTestCase {
         "bundleID": MacroSpec(type: BundleIDMacro.self),
         "teamID": MacroSpec(type: TeamIDMacro.self),
         "appVersion": MacroSpec(type: AppVersionMacro.self),
+        "Application": MacroSpec(
+            type: AppStoreApplicationMacro.self,
+            conformances: ["AppStoreApplicationSpec"]
+        ),
         "AppStoreApplication": MacroSpec(
             type: AppStoreApplicationMacro.self,
             conformances: ["AppStoreApplicationSpec"]

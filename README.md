@@ -1,4 +1,4 @@
-# App (`App.swiftpm`)
+# Bundler (`ars-tools/bundler`)
 
 Apple の配布・公証ツール群（`xcrun notarytool`・`xcrun stapler`・`xcrun altool`・`xcrun xcodebuild`・`codesign`・`productbuild`・`ditto`）を型安全に呼び出し、`build-bundle` による macOS / iOS アプリのバンドル生成と、他の Swift Package から **SwiftPM 経由で公証（Notarization）・iOS チーム署名・TestFlight デプロイ・App Store リリース** を行うためのライブラリ・マクロ・CLI・SwiftPM コマンドプラグインパッケージです。
 
@@ -6,7 +6,7 @@ Apple の配布・公証ツール群（`xcrun notarytool`・`xcrun stapler`・`x
 
 | 種別 | プロダクト名 | ターゲットパス | 概要 |
 | --- | --- | --- | --- |
-| Library + Macros | `AppStoreKit` | `AppStoreKit/Sources`, `AppStoreMacros/Sources` | コンパイル時検証マクロ、`xcrun` 各ツールラッパー、`.app` / `Info.plist` 解析、SwiftPM iOS 用 Xcode プロジェクト生成、配布パイプライン |
+| Library + Macros | `Bundler` | `Bundler/Sources`, `BundlerMacros/Sources` | コンパイル時検証マクロ、`xcrun` 各ツールラッパー、`.app` / `Info.plist` 解析、SwiftPM iOS 用 Xcode プロジェクト生成、配布パイプライン |
 | CLI Executable | `Store` | `Store/Sources` | App Store Connect リリースアップロード・公証（Notarization）・Staple・署名・パッケージング CLI |
 | CLI Executable | `TestFlight` | `TestFlight/Sources` | TestFlight 検証・アップロード・ベータテスト文言（What to Test）同期 CLI |
 | Command Plugin | `Builder` (`build-bundle`) | `Builder/Sources` | macOS / Mac Catalyst / iOS の `.app`、AUv3・WidgetKit `.appex`、`.bundle` / `.driver` / `.mxo`、`.xpc` を SwiftPM ソースからビルド |
@@ -27,13 +27,13 @@ let package = Package(
     name: "MyApp",
     platforms: [.macOS(.v14), .iOS(.v17)],
     dependencies: [
-        .package(url: "https://example.com/App.swiftpm.git", branch: "main"),
+        .package(url: "https://github.com/ars-tools/bundler.git", branch: "experimental"),
     ],
     targets: [
         .executableTarget(
             name: "MyApp",
             dependencies: [
-                .product(name: "AppStoreKit", package: "App.swiftpm"),
+                .product(name: "Bundler", package: "bundler"),
             ],
             path: .some("MyApp/Sources")
         ),
@@ -41,14 +41,14 @@ let package = Package(
 )
 ```
 
-## マクロによるバンドル・リリース定義（`AppStoreKit`）
+## マクロによるバンドル・リリース定義（`Bundler`）
 
 Bundle ID、10文字の Apple Developer Team ID、App Store Connect 準拠のバージョン番号（`CFBundleShortVersionString` / `CFBundleVersion`）、数値 Apple ID、AUv3 の 4文字 OSType（`auval` 大文字規約・`Manufacturer: Name` 形式・整数バージョン変換）、および App Group をコンパイル時に検証します。ターゲットの Swift ソースにマクロを付与しておくだけで、手書きの `Info.plist` / `Entitlements.plist` が無くても `build-bundle`・`notarize`・`deploy-*` が自動的にメタデータを合成します。
 
 ```swift
-import AppStoreKit
+import Bundler
 
-@AppStoreApplication(
+@Application(
     bundleID: "tools.ars.myapp",
     version: "1.2.0",
     build: "42",

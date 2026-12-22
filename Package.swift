@@ -9,7 +9,7 @@ let sharedSwiftSettings: [SwiftSetting] = [
 ]
 
 let package = Package(
-    name: "App",
+    name: "Bundler",
     platforms: [
         .macOS(.v14),
         .iOS(.v17),
@@ -20,8 +20,8 @@ let package = Package(
     ],
     products: [
         .library(
-            name: "AppStoreKit",
-            targets: ["AppStoreKit"]
+            name: "Bundler",
+            targets: ["Bundler"]
         ),
         .executable(
             name: "Store",
@@ -58,7 +58,7 @@ let package = Package(
     ],
     targets: [
         .macro(
-            name: "AppStoreMacros",
+            name: "BundlerMacros",
             dependencies: [
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
@@ -66,21 +66,21 @@ let package = Package(
                 .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
                 .product(name: "SwiftDiagnostics", package: "swift-syntax"),
             ],
-            path: .some("AppStoreMacros/Sources"),
+            path: .some("BundlerMacros/Sources"),
             swiftSettings: sharedSwiftSettings
         ),
         .target(
-            name: "AppStoreKit",
+            name: "Bundler",
             dependencies: [
-                "AppStoreMacros",
+                "BundlerMacros",
             ],
-            path: .some("AppStoreKit/Sources"),
+            path: .some("Bundler/Sources"),
             swiftSettings: sharedSwiftSettings
         ),
         .executableTarget(
             name: "Store",
             dependencies: [
-                "AppStoreKit",
+                "Bundler",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             path: .some("Store/Sources"),
@@ -89,7 +89,7 @@ let package = Package(
         .executableTarget(
             name: "TestFlight",
             dependencies: [
-                "AppStoreKit",
+                "Bundler",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             path: .some("TestFlight/Sources"),
@@ -187,15 +187,15 @@ let package = Package(
             path: .some("Plugins/DeployAppStorePlugin")
         ),
         .testTarget(
-            name: "AppStoreTests",
+            name: "BundlerTests",
             dependencies: [
-                "AppStoreKit",
-                "AppStoreMacros",
+                "Bundler",
+                "BundlerMacros",
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacrosTestSupport", package: "swift-syntax"),
             ],
-            path: .some("Tests/AppStoreTests"),
+            path: .some("Tests/BundlerTests"),
             swiftSettings: sharedSwiftSettings
         ),
     ]

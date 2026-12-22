@@ -1,4 +1,4 @@
-import AppStoreKit
+import Bundler
 import ArgumentParser
 import Foundation
 
