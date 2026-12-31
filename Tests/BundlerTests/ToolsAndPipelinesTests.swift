@@ -692,6 +692,32 @@ struct ToolsAndPipelinesTests {
         #expect(auExt["NSExtensionPointIdentifier"] as? String == "com.apple.AudioUnit-UI")
         #expect(auExt["NSExtensionPrincipalClass"] as? String == "$(PRODUCT_MODULE_NAME).AudioUnitViewController")
 
+        // Verify AUv3 macOS synthesized entitlements include `com.apple.security.app-sandbox = true` + `appGroups`
+        let auEnt = try loadPlist(jobDir.appendingPathComponent("1-Entitlements.plist"))
+        #expect(auEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(auEnt["com.apple.security.application-groups"] as? [String] == ["group.com.ars-tools.Forte"])
+
+        // Verify on-disk Entitlements.plist merges custom keys while preserving macro `appGroups` & `app-sandbox`
+        let diskEntURL = auDir.appendingPathComponent("Entitlements.plist")
+        try makePlist([
+            "com.apple.security.files.user-selected.read-write": true,
+            "com.apple.security.application-groups": ["group.com.ars-tools.Extra"],
+        ]).write(to: diskEntURL)
+        var mergedDesc = description
+        mergedDesc.targets[1].entitlementsPath = diskEntURL.path
+        let mergedGen = try SwiftPMProjectGenerator().generate(
+            description: mergedDesc,
+            outputDirectoryURL: tempDir.appendingPathComponent("out-macos-merged", isDirectory: true)
+        )
+        let mergedJobDir = mergedGen.projectURL.deletingLastPathComponent()
+        let mergedAUEnt = try loadPlist(mergedJobDir.appendingPathComponent("1-Entitlements.plist"))
+        #expect(mergedAUEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(mergedAUEnt["com.apple.security.files.user-selected.read-write"] as? Bool == true)
+        #expect(
+            mergedAUEnt["com.apple.security.application-groups"] as? [String]
+                == ["group.com.ars-tools.Forte", "group.com.ars-tools.Extra"]
+        )
+
         let xpcPlist = try loadPlist(jobDir.appendingPathComponent("2-Info.plist"))
         #expect(xpcPlist["CFBundlePackageType"] as? String == "XPC!")
 

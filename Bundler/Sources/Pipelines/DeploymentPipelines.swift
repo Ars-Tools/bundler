@@ -50,13 +50,16 @@ public struct NotarizationPipeline: Sendable {
             case .notarizationRejected(let submission, let logReport, let rawLog):
                 var summary =
                     "Notarization failed for submission \(submission.id) (status: \(submission.status?.rawValue ?? "unknown"))."
-                if let issues = logReport?.issues, !issues.isEmpty {
+                switch (logReport?.issues?.isEmpty == false ? logReport?.issues : nil, rawLog?.isEmpty == false ? rawLog : nil) {
+                case (.some(let issues), _):
                     let formatted = issues.map { issue in
                         "- [\(issue.severity ?? "error")] \(issue.path ?? "<archive>"): \(issue.message ?? "Unknown issue")"
                     }.joined(separator: "\n")
                     summary += "\nIssues:\n\(formatted)"
-                } else if let rawLog, !rawLog.isEmpty {
+                case (.none, .some(let rawLog)):
                     summary += "\nLog:\n\(rawLog)"
+                case (.none, .none):
+                    break
                 }
                 return summary
             }
@@ -492,32 +495,37 @@ public struct ReleasePipeline: Sendable {
         }
 
         var syncedText = false
-        if request.channel == .testFlight,
-            let betaTextPath = request.betaTextDirectoryPath,
-            let appleID = request.descriptor.appleID
-        {
-            _ = try await altool.syncBetaAppStoreText(
-                folderPath: betaTextPath,
-                direction: .upload,
-                appleID: appleID,
-                shortVersion: request.descriptor.version.shortVersion,
-                platform: request.descriptor.platform,
-                credentials: request.credentials
-            )
-            syncedText = true
-        } else if request.channel == .appStore,
-            let storeTextPath = request.appStoreTextDirectoryPath,
-            let appleID = request.descriptor.appleID
-        {
-            _ = try await altool.syncAppStoreText(
-                folderPath: storeTextPath,
-                direction: .upload,
-                appleID: appleID,
-                shortVersion: request.descriptor.version.shortVersion,
-                platform: request.descriptor.platform,
-                credentials: request.credentials
-            )
-            syncedText = true
+        switch request.channel {
+        case .testFlight:
+            if let betaTextPath = request.betaTextDirectoryPath,
+               let appleID = request.descriptor.appleID
+            {
+                _ = try await altool.syncBetaAppStoreText(
+                    folderPath: betaTextPath,
+                    direction: .upload,
+                    appleID: appleID,
+                    shortVersion: request.descriptor.version.shortVersion,
+                    platform: request.descriptor.platform,
+                    credentials: request.credentials
+                )
+                syncedText = true
+            }
+        case .appStore:
+            if let storeTextPath = request.appStoreTextDirectoryPath,
+               let appleID = request.descriptor.appleID
+            {
+                _ = try await altool.syncAppStoreText(
+                    folderPath: storeTextPath,
+                    direction: .upload,
+                    appleID: appleID,
+                    shortVersion: request.descriptor.version.shortVersion,
+                    platform: request.descriptor.platform,
+                    credentials: request.credentials
+                )
+                syncedText = true
+            }
+        case .developerID:
+            break
         }
 
         return Outcome(

@@ -221,9 +221,10 @@ struct DeployCommand: AsyncParsableCommand {
         )
 
         let source: ReleasePipeline.Source
-        if let manifest {
+        switch (manifest, rawArtifact, scheme ?? config?.scheme) {
+        case (.some(let manifest), _, _):
             source = .swiftPMiOSApp(description: manifest)
-        } else if let artifactPath = rawArtifact {
+        case (.none, .some(let artifactPath), _):
             let ext = URL(fileURLWithPath: artifactPath).pathExtension.lowercased()
             if ext == "app" {
                 if descriptor.platform == .macOS {
@@ -237,13 +238,13 @@ struct DeployCommand: AsyncParsableCommand {
             } else {
                 source = .package(path: artifactPath)
             }
-        } else if let resolvedScheme = scheme ?? config?.scheme {
+        case (.none, .none, .some(let resolvedScheme)):
             source = .xcodeScheme(
                 scheme: resolvedScheme,
                 workspacePath: workspace ?? config?.workspacePath,
                 projectPath: project ?? config?.projectPath
             )
-        } else {
+        case (.none, .none, .none):
             throw ValidationError(
                 "Specify --artifact (<path>.ipa/.pkg/.app) or --scheme <SchemeName>, or configure 'artifactPath'/'scheme' in appstore.json."
             )
@@ -256,15 +257,16 @@ struct DeployCommand: AsyncParsableCommand {
                 dryRunFallback: false
             )
         } catch {
-            if case .xcodeScheme = source {
+            switch (source, execOptions.dryRun) {
+            case (.xcodeScheme, _):
                 creds = .xcodeAccount
-            } else if execOptions.dryRun {
+            case (_, true):
                 creds = .apiKey(
                     keyID: "DRYRUNKEY0",
                     issuerID: "00000000-0000-0000-0000-000000000000",
                     privateKeyPath: "./private_keys/AuthKey_DRYRUNKEY0.p8"
                 )
-            } else {
+            default:
                 throw error
             }
         }

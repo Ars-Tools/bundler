@@ -74,12 +74,13 @@ public struct AudioUnitExtensionMacro: MemberMacro, ExtensionMacro {
         }
         let factoryExpr = MacroCommon.optionalStaticStringExpr(argMap["factoryFunction"], label: "factoryFunction", diagnostics: &diagnostics)
         let descExpr: ExprSyntax
-        if let dExpr = argMap["description"], !LiteralExtractor.isNilLiteral(dExpr) {
+        switch (argMap["description"].flatMap { LiteralExtractor.isNilLiteral($0) ? nil : $0 }, displayNameLiteral) {
+        case (.some(let dExpr), _):
             _ = MacroCommon.requireStaticString(dExpr, label: "description", diagnostics: &diagnostics)
             descExpr = dExpr.trimmed
-        } else if let displayNameLiteral {
-            descExpr = "\(literal: displayNameLiteral)"
-        } else {
+        case (.none, .some(let dn)):
+            descExpr = "\(literal: dn)"
+        case (.none, .none):
             descExpr = "nil"
         }
 

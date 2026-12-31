@@ -176,16 +176,21 @@ public struct BundleMetadataInspector: Sendable {
 
         let plistURL: URL
         let inferredPlatform: AppStorePlatform?
-        if url.lastPathComponent.hasSuffix(".plist"), fm.fileExists(atPath: url.path) {
+        switch (
+            url.lastPathComponent.hasSuffix(".plist") && fm.fileExists(atPath: url.path),
+            fm.fileExists(atPath: macOSPlist.path),
+            fm.fileExists(atPath: rootPlist.path)
+        ) {
+        case (true, _, _):
             plistURL = url
             inferredPlatform = nil
-        } else if fm.fileExists(atPath: macOSPlist.path) {
+        case (false, true, _):
             plistURL = macOSPlist
             inferredPlatform = .macOS
-        } else if fm.fileExists(atPath: rootPlist.path) {
+        case (false, false, true):
             plistURL = rootPlist
             inferredPlatform = .iOS
-        } else {
+        case (false, false, false):
             return nil
         }
 
@@ -298,10 +303,16 @@ public struct XcodeBuildTool: Sendable {
     @discardableResult
     public func archive(_ request: ArchiveRequest) async throws -> CommandResult {
         var args = ["archive"]
-        if let workspacePath = request.workspacePath, !workspacePath.isEmpty {
+        switch (
+            request.workspacePath?.isEmpty == false ? request.workspacePath : nil,
+            request.projectPath?.isEmpty == false ? request.projectPath : nil
+        ) {
+        case (.some(let workspacePath), _):
             args += ["-workspace", workspacePath]
-        } else if let projectPath = request.projectPath, !projectPath.isEmpty {
+        case (.none, .some(let projectPath)):
             args += ["-project", projectPath]
+        case (.none, .none):
+            break
         }
         args += [
             "-scheme", request.scheme,

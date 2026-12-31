@@ -277,12 +277,13 @@ public struct ALTool: Sendable {
                 let keyURL = URL(fileURLWithPath: privateKeyPath)
                 let fileName = keyURL.lastPathComponent
                 let expectedNames = ["AuthKey_\(keyID).p8", "ApiKey_\(keyID).p8"]
-                if expectedNames.contains(fileName) {
+                switch (expectedNames.contains(fileName), Self.extractPEMPrivateKeyBody(atPath: privateKeyPath)) {
+                case (true, _):
                     env["API_PRIVATE_KEYS_DIR"] = keyURL.deletingLastPathComponent().path
-                } else if let pemBody = Self.extractPEMPrivateKeyBody(atPath: privateKeyPath) {
+                case (false, .some(let pemBody)):
                     args += ["--auth-string", pemBody]
                     secrets.insert(pemBody)
-                } else {
+                case (false, .none):
                     env["API_PRIVATE_KEYS_DIR"] = keyURL.deletingLastPathComponent().path
                 }
             }

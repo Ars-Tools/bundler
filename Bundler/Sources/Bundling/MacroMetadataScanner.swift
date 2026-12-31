@@ -323,13 +323,14 @@ public struct MacroMetadataScanner: Sendable {
                 var depth = 1
                 i += 2
                 while i < chars.count && depth > 0 {
-                    if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+                    switch true {
+                    case chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "*":
                         depth += 1
                         i += 2
-                    } else if chars[i] == "*" && i + 1 < chars.count && chars[i + 1] == "/" {
+                    case chars[i] == "*" && i + 1 < chars.count && chars[i + 1] == "/":
                         depth -= 1
                         i += 2
-                    } else {
+                    default:
                         if chars[i] == "\n" { out.append("\n") }
                         i += 1
                     }
@@ -380,11 +381,14 @@ public struct MacroMetadataScanner: Sendable {
                 i = skipStringLiteral(chars, from: i)
                 continue
             }
-            if chars[i] == "(" {
+            switch chars[i] {
+            case "(":
                 depth += 1
-            } else if chars[i] == ")" {
+            case ")":
                 depth -= 1
                 if depth == 0 { return i }
+            default:
+                break
             }
             i += 1
         }

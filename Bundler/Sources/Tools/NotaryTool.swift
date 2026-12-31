@@ -233,10 +233,13 @@ public struct NotaryTool: Sendable {
     ) async throws -> CommandResult {
         var args = ["store-credentials", profileName]
         args += try authenticationArguments(for: credentials)
-        if let keychainPath {
+        switch (keychainPath, syncToiCloud) {
+        case (.some(let keychainPath), _):
             args += ["--keychain", keychainPath]
-        } else if syncToiCloud {
+        case (.none, true):
             args.append("--sync")
+        case (.none, false):
+            break
         }
         args.append(validate ? "--validate" : "--no-validate")
 

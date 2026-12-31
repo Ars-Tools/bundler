@@ -93,15 +93,52 @@ public struct AudioUnitExtensionDescriptor: Hashable, Codable, Sendable {
         return dict
     }
 
-    public func entitlementsDictionary(appSandbox: Bool? = nil) -> [String: Any] {
+    public func entitlementsDictionary(
+        appSandbox: Bool? = nil,
+        platform: BundleBuildPlatform = .macOS
+    ) -> [String: Any] {
         var dict: [String: Any] = [:]
-        if let appSandbox {
-            dict["com.apple.security.app-sandbox"] = appSandbox
+        let defaultMacSandbox: Bool? = switch platform {
+        case .macOS, .macCatalyst:
+            sandboxSafe ? true : nil
+        case .iOS, .iOSSimulator:
+            nil
+        }
+        if let resolvedSandbox = appSandbox ?? defaultMacSandbox {
+            dict["com.apple.security.app-sandbox"] = resolvedSandbox
         }
         if !appGroups.isEmpty {
             dict["com.apple.security.application-groups"] = appGroups
         }
         return dict
+    }
+}
+
+public enum EntitlementsMerger {
+    /// Merges macro-synthesized entitlements with an on-disk `Entitlements.plist`, preserving
+    /// macro `com.apple.security.application-groups` entries alongside custom on-disk keys.
+    public static func merge(
+        synthesized: [String: Any],
+        onDisk: [String: Any]
+    ) -> [String: Any] {
+        guard !synthesized.isEmpty else { return onDisk }
+        guard !onDisk.isEmpty else { return synthesized }
+        var merged = synthesized
+        for (key, value) in onDisk {
+            if key == "com.apple.security.application-groups",
+               let synthGroups = synthesized[key] as? [String],
+               let diskGroups = value as? [String]
+            {
+                var combined = synthGroups
+                for group in diskGroups where !combined.contains(group) {
+                    combined.append(group)
+                }
+                merged[key] = combined
+            } else {
+                merged[key] = value
+            }
+        }
+        return merged
     }
 }
 

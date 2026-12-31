@@ -242,11 +242,12 @@ struct NotarizeCommand: AsyncParsableCommand {
             )
             let tool = NotaryTool(executor: execOptions.makeExecutor())
             let response = try await tool.history(page: page, credentials: creds)
-            if execOptions.json {
+            switch (execOptions.json, response.history.isEmpty) {
+            case (true, _):
                 try emitJSON(response)
-            } else if response.history.isEmpty {
+            case (false, true):
                 print("No notarization submissions found.")
-            } else {
+            case (false, false):
                 for item in response.history {
                     print("\(item.id)  \(item.status?.rawValue ?? "unknown")  \(item.name ?? "")  \(item.createdDate ?? "")")
                 }

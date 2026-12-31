@@ -114,7 +114,8 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             let resolved = try resolvePlistAndEntitlements(
                 for: item,
                 scanned: scanned,
-                isApp: isApp
+                isApp: isApp,
+                buildPlatform: description.buildPlatform
             )
             var plist = resolved.plist
             var role = resolved.effectiveRole
@@ -317,10 +318,13 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 "sourceTree": "BUILT_PRODUCTS_DIR",
             ])
             productRefs.append(productRef)
-            if role == .xpcService {
+            switch role {
+            case .xpcService:
                 xpcProductRefs.append(productRef)
-            } else if role.isAppExtension {
+            case .widgetExtension, .audioUnitExtension, .appExtension:
                 appExProductRefs.append(productRef)
+            case .application:
+                break
             }
 
             let hasMainSwift = item.sourceFilePaths.contains {
@@ -400,24 +404,27 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 ]
             }
 
-            if let teamID, description.buildPlatform != .iOSSimulator {
+            switch (teamID, description.buildPlatform) {
+            case (.some(let teamID), .macOS), (.some(let teamID), .macCatalyst):
                 settings["CODE_SIGN_STYLE"] = "Automatic"
                 settings["DEVELOPMENT_TEAM"] = teamID.rawValue
-                if description.buildPlatform == .macOS || description.buildPlatform == .macCatalyst {
-                    settings["ENABLE_HARDENED_RUNTIME"] = "YES"
-                }
-            } else if description.buildPlatform == .iOSSimulator {
+                settings["ENABLE_HARDENED_RUNTIME"] = "YES"
+            case (.some(let teamID), .iOS):
+                settings["CODE_SIGN_STYLE"] = "Automatic"
+                settings["DEVELOPMENT_TEAM"] = teamID.rawValue
+            case (_, .iOSSimulator):
                 settings["CODE_SIGN_STYLE"] = "Automatic"
                 settings["CODE_SIGN_IDENTITY"] = "-"
-            } else if description.buildPlatform == .iOS {
+            case (.none, .iOS):
                 settings["CODE_SIGN_STYLE"] = "Automatic"
-            } else {
+            case (.none, .macOS), (.none, .macCatalyst):
                 settings["CODE_SIGN_STYLE"] = "Manual"
                 settings["CODE_SIGN_IDENTITY"] = "-"
                 settings["AD_HOC_CODE_SIGNING_ALLOWED"] = "YES"
             }
 
-            if let explicitEntitlementsPath = item.entitlementsPath, !explicitEntitlementsPath.isEmpty {
+            switch (item.entitlementsPath?.isEmpty == false ? item.entitlementsPath : nil, resolved.synthesizedEntitlements.isEmpty) {
+            case (.some(let explicitEntitlementsPath), true):
                 let entitlementsURL = URL(fileURLWithPath: explicitEntitlementsPath)
                 guard files.fileExists(atPath: entitlementsURL.path) else {
                     throw AppStoreValidationError.invalidConfiguration(
@@ -429,7 +436,33 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                     format: nil
                 )
                 settings["CODE_SIGN_ENTITLEMENTS"] = explicitEntitlementsPath
-            } else if !resolved.synthesizedEntitlements.isEmpty {
+            case (.some(let explicitEntitlementsPath), false):
+                let entitlementsURL = URL(fileURLWithPath: explicitEntitlementsPath)
+                guard files.fileExists(atPath: entitlementsURL.path) else {
+                    throw AppStoreValidationError.invalidConfiguration(
+                        "Entitlements.plist not found for '\(item.productName)': \(explicitEntitlementsPath)"
+                    )
+                }
+                guard let diskEntitlements = try PropertyListSerialization.propertyList(
+                    from: Data(contentsOf: entitlementsURL),
+                    format: nil
+                ) as? [String: Any] else {
+                    throw AppStoreValidationError.invalidConfiguration(
+                        "Invalid Entitlements.plist dictionary for '\(item.productName)': \(explicitEntitlementsPath)"
+                    )
+                }
+                let mergedEnt = EntitlementsMerger.merge(
+                    synthesized: resolved.synthesizedEntitlements,
+                    onDisk: diskEntitlements
+                )
+                let entURL = job.appendingPathComponent("\(index)-Entitlements.plist")
+                try PropertyListSerialization.data(
+                    fromPropertyList: mergedEnt,
+                    format: .xml,
+                    options: 0
+                ).write(to: entURL)
+                settings["CODE_SIGN_ENTITLEMENTS"] = entURL.path
+            case (.none, false):
                 let entURL = job.appendingPathComponent("\(index)-Entitlements.plist")
                 try PropertyListSerialization.data(
                     fromPropertyList: resolved.synthesizedEntitlements,
@@ -437,6 +470,8 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                     options: 0
                 ).write(to: entURL)
                 settings["CODE_SIGN_ENTITLEMENTS"] = entURL.path
+            case (.none, true):
+                break
             }
 
             let target = project.add([
@@ -556,7 +591,8 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
     private func resolvePlistAndEntitlements(
         for item: SwiftPMBundleDescription.Target,
         scanned: [ScannedMacroMetadata],
-        isApp: Bool
+        isApp: Bool,
+        buildPlatform: BundleBuildPlatform
     ) throws -> ResolvedTargetMetadata {
         var diskPlist: [String: Any]?
         if !item.infoPlistPath.isEmpty {
@@ -588,7 +624,7 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 inferredRole = .application
             case .audioUnitExtension(let desc, _) where !isApp:
                 macroPlist = desc.infoPlistDictionary(defaultExecutableName: item.productName)
-                macroEntitlements = desc.entitlementsDictionary()
+                macroEntitlements = desc.entitlementsDictionary(platform: buildPlatform)
                 inferredRole = .audioUnitExtension
             case .widgetExtension(let desc, _) where !isApp:
                 macroPlist = desc.infoPlistDictionary(defaultExecutableName: item.productName)
@@ -650,7 +686,8 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             )
         }
 
-        if pointID == "com.apple.widgetkit-extension" || role == .widgetExtension {
+        switch true {
+        case pointID == "com.apple.widgetkit-extension" || role == .widgetExtension:
             guard
                 pointID == "com.apple.widgetkit-extension",
                 ext["NSExtensionPrincipalClass"] == nil,
@@ -661,7 +698,7 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 )
             }
             role = .widgetExtension
-        } else if pointID == "com.apple.AudioUnit-UI" || pointID == "com.apple.AudioUnit" || role == .audioUnitExtension {
+        case pointID == "com.apple.AudioUnit-UI" || pointID == "com.apple.AudioUnit" || role == .audioUnitExtension:
             guard
                 let principal = ext["NSExtensionPrincipalClass"] as? String,
                 !principal.isEmpty,
@@ -674,7 +711,7 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 )
             }
             role = .audioUnitExtension
-        } else {
+        default:
             role = .appExtension
         }
     }

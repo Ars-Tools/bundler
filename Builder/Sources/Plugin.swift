@@ -436,16 +436,19 @@ struct Plugin: CommandPlugin {
         let plistURL: URL
         if let explicitPlistPath {
             plistURL = context.package.directoryURL.appendingPathComponent(explicitPlistPath)
-        } else if let diskPlist = try discoverOptionalInfoPlist(forTargets: selected.targets, in: context.package) {
-            plistURL = diskPlist
-        } else if let macroPlist = mainMacro?.infoPlistURL {
-            plistURL = macroPlist
         } else {
-            let fallback = context.package.directoryURL.appendingPathComponent("Info.plist")
-            guard FileManager.default.fileExists(atPath: fallback.path) else {
-                throw Error(message: "No Info.plist or bundle macro in targets of \(selected.name) or the package root; specify --info-plist")
+            switch (try discoverOptionalInfoPlist(forTargets: selected.targets, in: context.package), mainMacro?.infoPlistURL) {
+            case (.some(let diskPlist), _):
+                plistURL = diskPlist
+            case (.none, .some(let macroPlist)):
+                plistURL = macroPlist
+            case (.none, .none):
+                let fallback = context.package.directoryURL.appendingPathComponent("Info.plist")
+                guard FileManager.default.fileExists(atPath: fallback.path) else {
+                    throw Error(message: "No Info.plist or bundle macro in targets of \(selected.name) or the package root; specify --info-plist")
+                }
+                plistURL = fallback
             }
-            plistURL = fallback
         }
 
         let metadata = try PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), options: [], format: nil)
@@ -463,11 +466,12 @@ struct Plugin: CommandPlugin {
             throw Error(message: "An embedded executable must differ from the app product and CFBundleExecutable")
         }
 
-        if isExecutableProduct && suffix == "app" {
+        switch (isExecutableProduct, suffix) {
+        case (true, "app"):
             if properties["CFBundlePackageType"] as? String != "APPL" {
                 throw Error(message: "An app Info.plist must declare CFBundlePackageType = APPL")
             }
-        } else if isExecutableProduct && suffix == "xpc" {
+        case (true, "xpc"):
             if let declared = properties["CFBundlePackageType"] as? String, declared != "XPC!" {
                 throw Error(message: "An xpc Info.plist must declare CFBundlePackageType = XPC!")
             }
@@ -475,8 +479,10 @@ struct Plugin: CommandPlugin {
             if properties["XPCService"] == nil {
                 properties["XPCService"] = ["ServiceType": "Application"]
             }
-        } else if properties["CFBundlePackageType"] == nil {
-            properties["CFBundlePackageType"] = "BNDL"
+        default:
+            if properties["CFBundlePackageType"] == nil {
+                properties["CFBundlePackageType"] = "BNDL"
+            }
         }
 
         let parameters = PackageManager.BuildParameters(configuration: configuration, echoLogs: true)
@@ -514,10 +520,13 @@ struct Plugin: CommandPlugin {
         // Copy explicit or root Resources directory, plus SwiftPM *.bundle resource bundles.
         let stagingResources = staging.appendingPathComponent("Contents/Resources")
         let resourcesSource = context.package.directoryURL.appendingPathComponent(explicitResourcePath ?? "Resources")
-        if files.fileExists(atPath: resourcesSource.path) {
+        switch (files.fileExists(atPath: resourcesSource.path), explicitResourcePath != nil) {
+        case (true, _):
             try files.copyItem(at: resourcesSource, to: stagingResources)
-        } else if explicitResourcePath != nil {
+        case (false, true):
             throw Error(message: "Resources directory does not exist: \(resourcesSource.path)")
+        case (false, false):
+            break
         }
         try copySwiftPMResourceBundles(from: build, into: stagingResources, excludingBundleName: bundle.lastPathComponent)
 
@@ -718,9 +727,10 @@ struct Plugin: CommandPlugin {
         scratchDir: URL
     ) throws -> any Product {
         let productName: String
-        if let name = explicitProduct {
+        switch (explicitProduct, explicitTarget) {
+        case (.some(let name), _):
             productName = name
-        } else if let target = explicitTarget {
+        case (.none, .some(let target)):
             let candidates = package.products.filter {
                 ($0 is ExecutableProduct || ($0 as? LibraryProduct)?.kind == .static)
                     && $0.targets.contains { $0.name == target }
@@ -731,33 +741,36 @@ struct Plugin: CommandPlugin {
                 throw Error(message: "Cannot select a unique static library or executable product for target \(target); specify --product")
             }
             productName = selected.name
-        } else if let byDisplayName = package.products.first(where: {
-            $0.name == package.displayName && ($0 is ExecutableProduct || ($0 as? LibraryProduct)?.kind == .static)
-        }) {
-            productName = byDisplayName.name
-        } else {
-            // Auto-select a unique @AppStoreApplication executable product, or a unique executable product.
-            let executables = package.products.compactMap { $0 as? ExecutableProduct }
-            var macroApps: [ExecutableProduct] = []
-            for exec in executables {
-                if let probed = try emitMacroMetadataIfPresent(
-                    for: exec,
-                    in: package,
-                    storeTool: storeTool,
-                    scratchDir: scratchDir.appendingPathComponent("auto-\(UUID().uuidString)")
-                ) {
-                    try? FileManager.default.removeItem(at: probed.directory)
-                    if probed.summary.kind == "app" {
-                        macroApps.append(exec)
+        case (.none, .none):
+            if let byDisplayName = package.products.first(where: {
+                $0.name == package.displayName && ($0 is ExecutableProduct || ($0 as? LibraryProduct)?.kind == .static)
+            }) {
+                productName = byDisplayName.name
+            } else {
+                // Auto-select a unique @AppStoreApplication executable product, or a unique executable product.
+                let executables = package.products.compactMap { $0 as? ExecutableProduct }
+                var macroApps: [ExecutableProduct] = []
+                for exec in executables {
+                    if let probed = try emitMacroMetadataIfPresent(
+                        for: exec,
+                        in: package,
+                        storeTool: storeTool,
+                        scratchDir: scratchDir.appendingPathComponent("auto-\(UUID().uuidString)")
+                    ) {
+                        try? FileManager.default.removeItem(at: probed.directory)
+                        if probed.summary.kind == "app" {
+                            macroApps.append(exec)
+                        }
                     }
                 }
-            }
-            if macroApps.count == 1 {
-                productName = macroApps[0].name
-            } else if executables.count == 1 {
-                productName = executables[0].name
-            } else {
-                productName = package.displayName
+                switch (macroApps.count, executables.count) {
+                case (1, _):
+                    productName = macroApps[0].name
+                case (_, 1):
+                    productName = executables[0].name
+                default:
+                    productName = package.displayName
+                }
             }
         }
 
@@ -822,13 +835,48 @@ struct Plugin: CommandPlugin {
     }
 
     private func resolveEntitlementsURL(for targets: [any Target], macroFiles: EmittedMacroFiles?) -> URL? {
+        var diskURL: URL?
         for target in targets {
             let url = target.directoryURL.appendingPathComponent("Entitlements.plist")
             if FileManager.default.fileExists(atPath: url.path) {
-                return url
+                diskURL = url
+                break
             }
         }
-        return macroFiles?.entitlementsURL
+        switch (diskURL, macroFiles?.entitlementsURL) {
+        case (.some(let disk), .some(let macroEnt)):
+            if let macroDir = macroFiles?.directory,
+               let diskData = try? Data(contentsOf: disk),
+               let macroData = try? Data(contentsOf: macroEnt),
+               let diskDict = (try? PropertyListSerialization.propertyList(from: diskData, format: nil)) as? [String: Any],
+               let macroDict = (try? PropertyListSerialization.propertyList(from: macroData, format: nil)) as? [String: Any]
+            {
+                var merged = macroDict
+                for (k, v) in diskDict {
+                    if k == "com.apple.security.application-groups",
+                       let synthGroups = macroDict[k] as? [String],
+                       let diskGroups = v as? [String]
+                    {
+                        var combined = synthGroups
+                        for g in diskGroups where !combined.contains(g) { combined.append(g) }
+                        merged[k] = combined
+                    } else {
+                        merged[k] = v
+                    }
+                }
+                let mergedURL = macroDir.appendingPathComponent("MergedEntitlements.plist")
+                if let out = try? PropertyListSerialization.data(fromPropertyList: merged, format: .xml, options: 0),
+                   (try? out.write(to: mergedURL, options: .atomic)) != nil
+                {
+                    return mergedURL
+                }
+            }
+            return disk
+        case (.some(let disk), .none):
+            return disk
+        case (.none, let maybeMacro):
+            return maybeMacro
+        }
     }
 
     private func copySwiftPMResourceBundles(

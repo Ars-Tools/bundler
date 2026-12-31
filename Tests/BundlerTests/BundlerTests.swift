@@ -203,6 +203,12 @@ struct ModelsAndConfigTests {
         let auPlist = auDesc.infoPlistDictionary(defaultExecutableName: "ForteInstrument")
         #expect(auPlist["CFBundlePackageType"] as? String == "XPC!")
         #expect(auPlist["ForteAppGroupIdentifier"] as? String == "group.com.ars-tools.Forte")
+        let auEntMac = auDesc.entitlementsDictionary()
+        #expect(auEntMac["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(auEntMac["com.apple.security.application-groups"] as? [String] == ["group.com.ars-tools.Forte"])
+        let auEntIOS = auDesc.entitlementsDictionary(platform: .iOS)
+        #expect(auEntIOS["com.apple.security.app-sandbox"] == nil)
+        #expect(auEntIOS["com.apple.security.application-groups"] as? [String] == ["group.com.ars-tools.Forte"])
         let nsExt = auPlist["NSExtension"] as? [String: Any]
         #expect(nsExt?["NSExtensionPointIdentifier"] as? String == "com.apple.AudioUnit-UI")
         #expect(nsExt?["NSExtensionPrincipalClass"] as? String == "$(PRODUCT_MODULE_NAME).SampleAudioUnitViewController")

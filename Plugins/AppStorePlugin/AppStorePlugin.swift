@@ -12,21 +12,22 @@ struct AppStorePlugin: CommandPlugin {
             return
         }
 
-        if first == "testflight" {
+        switch first {
+        case "testflight":
             let forwarded = Array(arguments.dropFirst())
             try runCLI(
                 executableURL: testFlightURL,
                 arguments: forwarded.isEmpty ? ["--help"] : forwarded,
                 workingDirectoryURL: context.package.directoryURL
             )
-        } else if first == "release" {
+        case "release":
             let forwarded = Array(arguments.dropFirst())
             try runCLI(
                 executableURL: storeURL,
                 arguments: forwarded.isEmpty ? ["upload", "--help"] : forwarded,
                 workingDirectoryURL: context.package.directoryURL
             )
-        } else {
+        default:
             try runCLI(
                 executableURL: storeURL,
                 arguments: arguments,
