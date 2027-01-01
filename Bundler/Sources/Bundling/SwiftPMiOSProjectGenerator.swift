@@ -11,6 +11,7 @@ public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
     public var targetNames: [String]
     public var bundleIdentifiers: [String: String]
     public var buildPlatform: BundleBuildPlatform
+    public var teamID: TeamIdentifier?
 
     public init(
         projectURL: URL,
@@ -18,7 +19,8 @@ public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
         appName: String,
         targetNames: [String],
         bundleIdentifiers: [String: String],
-        buildPlatform: BundleBuildPlatform = .iOS
+        buildPlatform: BundleBuildPlatform = .iOS,
+        teamID: TeamIdentifier? = nil
     ) {
         self.projectURL = projectURL
         self.schemeName = schemeName
@@ -26,6 +28,7 @@ public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
         self.targetNames = targetNames
         self.bundleIdentifiers = bundleIdentifiers
         self.buildPlatform = buildPlatform
+        self.teamID = teamID
     }
 }
 
@@ -423,27 +426,16 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 settings["AD_HOC_CODE_SIGNING_ALLOWED"] = "YES"
             }
 
-            switch (item.entitlementsPath?.isEmpty == false ? item.entitlementsPath : nil, resolved.synthesizedEntitlements.isEmpty) {
-            case (.some(let explicitEntitlementsPath), true):
+            let explicitEntitlementsPath = item.entitlementsPath?.isEmpty == false ? item.entitlementsPath : nil
+            let diskEntitlements: [String: Any]?
+            if let explicitEntitlementsPath {
                 let entitlementsURL = URL(fileURLWithPath: explicitEntitlementsPath)
                 guard files.fileExists(atPath: entitlementsURL.path) else {
                     throw AppStoreValidationError.invalidConfiguration(
                         "Entitlements.plist not found for '\(item.productName)': \(explicitEntitlementsPath)"
                     )
                 }
-                _ = try PropertyListSerialization.propertyList(
-                    from: Data(contentsOf: entitlementsURL),
-                    format: nil
-                )
-                settings["CODE_SIGN_ENTITLEMENTS"] = explicitEntitlementsPath
-            case (.some(let explicitEntitlementsPath), false):
-                let entitlementsURL = URL(fileURLWithPath: explicitEntitlementsPath)
-                guard files.fileExists(atPath: entitlementsURL.path) else {
-                    throw AppStoreValidationError.invalidConfiguration(
-                        "Entitlements.plist not found for '\(item.productName)': \(explicitEntitlementsPath)"
-                    )
-                }
-                guard let diskEntitlements = try PropertyListSerialization.propertyList(
+                guard let parsed = try PropertyListSerialization.propertyList(
                     from: Data(contentsOf: entitlementsURL),
                     format: nil
                 ) as? [String: Any] else {
@@ -451,27 +443,36 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                         "Invalid Entitlements.plist dictionary for '\(item.productName)': \(explicitEntitlementsPath)"
                     )
                 }
-                let mergedEnt = EntitlementsMerger.merge(
-                    synthesized: resolved.synthesizedEntitlements,
-                    onDisk: diskEntitlements
-                )
-                let entURL = job.appendingPathComponent("\(index)-Entitlements.plist")
-                try PropertyListSerialization.data(
-                    fromPropertyList: mergedEnt,
-                    format: .xml,
-                    options: 0
-                ).write(to: entURL)
-                settings["CODE_SIGN_ENTITLEMENTS"] = entURL.path
-            case (.none, false):
-                let entURL = job.appendingPathComponent("\(index)-Entitlements.plist")
-                try PropertyListSerialization.data(
-                    fromPropertyList: resolved.synthesizedEntitlements,
-                    format: .xml,
-                    options: 0
-                ).write(to: entURL)
-                settings["CODE_SIGN_ENTITLEMENTS"] = entURL.path
-            case (.none, true):
+                diskEntitlements = parsed
+            } else {
+                diskEntitlements = nil
+            }
+
+            var effectiveEntitlements = EntitlementsMerger.merge(
+                synthesized: resolved.synthesizedEntitlements,
+                onDisk: diskEntitlements ?? [:]
+            )
+            // Ad-hoc macOS / Mac Catalyst builds without a development team cannot attach a
+            // provisioning profile, so strip profile-gated `application-groups` while preserving
+            // `app-sandbox` and all other non-profile entitlements.
+            let isAdHocMacSigning =
+                teamID == nil && (description.buildPlatform == .macOS || description.buildPlatform == .macCatalyst)
+            let strippedApplicationGroups =
+                isAdHocMacSigning && (effectiveEntitlements.removeValue(forKey: "com.apple.security.application-groups") != nil)
+
+            switch (effectiveEntitlements.isEmpty, explicitEntitlementsPath, resolved.synthesizedEntitlements.isEmpty && !strippedApplicationGroups) {
+            case (true, _, _):
                 break
+            case (false, .some(let path), true):
+                settings["CODE_SIGN_ENTITLEMENTS"] = path
+            case (false, _, _):
+                let entURL = job.appendingPathComponent("\(index)-Entitlements.plist")
+                try PropertyListSerialization.data(
+                    fromPropertyList: effectiveEntitlements,
+                    format: .xml,
+                    options: 0
+                ).write(to: entURL)
+                settings["CODE_SIGN_ENTITLEMENTS"] = entURL.path
             }
 
             let target = project.add([
@@ -576,7 +577,8 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             appName: appName,
             targetNames: description.targets.map(\.productName),
             bundleIdentifiers: bundleIdentifiers,
-            buildPlatform: description.buildPlatform
+            buildPlatform: description.buildPlatform,
+            teamID: teamID
         )
     }
 

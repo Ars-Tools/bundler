@@ -692,29 +692,58 @@ struct ToolsAndPipelinesTests {
         #expect(auExt["NSExtensionPointIdentifier"] as? String == "com.apple.AudioUnit-UI")
         #expect(auExt["NSExtensionPrincipalClass"] as? String == "$(PRODUCT_MODULE_NAME).AudioUnitViewController")
 
-        // Verify AUv3 macOS synthesized entitlements include `com.apple.security.app-sandbox = true` + `appGroups`
+        // Ad-hoc macOS (teamID == nil): strip profile-gated `application-groups` while preserving `app-sandbox`
+        #expect(!FileManager.default.fileExists(atPath: jobDir.appendingPathComponent("0-Entitlements.plist").path))
         let auEnt = try loadPlist(jobDir.appendingPathComponent("1-Entitlements.plist"))
         #expect(auEnt["com.apple.security.app-sandbox"] as? Bool == true)
-        #expect(auEnt["com.apple.security.application-groups"] as? [String] == ["group.com.ars-tools.Forte"])
+        #expect(auEnt["com.apple.security.application-groups"] == nil)
 
-        // Verify on-disk Entitlements.plist merges custom keys while preserving macro `appGroups` & `app-sandbox`
+        // Verify on-disk Entitlements.plist preserves non-profile keys while stripping `application-groups` on ad-hoc
+        let appDiskEntURL = appDir.appendingPathComponent("Entitlements.plist")
+        try makePlist([
+            "com.apple.security.app-sandbox": true,
+            "com.apple.security.device.audio-input": true,
+            "com.apple.security.application-groups": ["group.com.ars-tools.Forte"],
+        ]).write(to: appDiskEntURL)
         let diskEntURL = auDir.appendingPathComponent("Entitlements.plist")
         try makePlist([
             "com.apple.security.files.user-selected.read-write": true,
             "com.apple.security.application-groups": ["group.com.ars-tools.Extra"],
         ]).write(to: diskEntURL)
         var mergedDesc = description
+        mergedDesc.targets[0].entitlementsPath = appDiskEntURL.path
         mergedDesc.targets[1].entitlementsPath = diskEntURL.path
-        let mergedGen = try SwiftPMProjectGenerator().generate(
+        let adHocMergedGen = try SwiftPMProjectGenerator().generate(
             description: mergedDesc,
-            outputDirectoryURL: tempDir.appendingPathComponent("out-macos-merged", isDirectory: true)
+            outputDirectoryURL: tempDir.appendingPathComponent("out-macos-adhoc-merged", isDirectory: true)
         )
-        let mergedJobDir = mergedGen.projectURL.deletingLastPathComponent()
-        let mergedAUEnt = try loadPlist(mergedJobDir.appendingPathComponent("1-Entitlements.plist"))
-        #expect(mergedAUEnt["com.apple.security.app-sandbox"] as? Bool == true)
-        #expect(mergedAUEnt["com.apple.security.files.user-selected.read-write"] as? Bool == true)
+        let adHocMergedJobDir = adHocMergedGen.projectURL.deletingLastPathComponent()
+        let adHocAppEnt = try loadPlist(adHocMergedJobDir.appendingPathComponent("0-Entitlements.plist"))
+        #expect(adHocAppEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(adHocAppEnt["com.apple.security.device.audio-input"] as? Bool == true)
+        #expect(adHocAppEnt["com.apple.security.application-groups"] == nil)
+        let adHocAUEnt = try loadPlist(adHocMergedJobDir.appendingPathComponent("1-Entitlements.plist"))
+        #expect(adHocAUEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(adHocAUEnt["com.apple.security.files.user-selected.read-write"] as? Bool == true)
+        #expect(adHocAUEnt["com.apple.security.application-groups"] == nil)
+
+        // Team-signed macOS (teamID != nil): retain macro + merged on-disk `application-groups` verbatim
+        let team = try TeamIdentifier("ABCDE12345")
+        let teamGen = try SwiftPMProjectGenerator().generate(
+            description: mergedDesc,
+            outputDirectoryURL: tempDir.appendingPathComponent("out-macos-team", isDirectory: true),
+            teamID: team
+        )
+        #expect(teamGen.teamID == team)
+        let teamJobDir = teamGen.projectURL.deletingLastPathComponent()
+        let teamAppEnt = try loadPlist(teamJobDir.appendingPathComponent("0-Entitlements.plist"))
+        #expect(teamAppEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(teamAppEnt["com.apple.security.application-groups"] as? [String] == ["group.com.ars-tools.Forte"])
+        let teamAUEnt = try loadPlist(teamJobDir.appendingPathComponent("1-Entitlements.plist"))
+        #expect(teamAUEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(teamAUEnt["com.apple.security.files.user-selected.read-write"] as? Bool == true)
         #expect(
-            mergedAUEnt["com.apple.security.application-groups"] as? [String]
+            teamAUEnt["com.apple.security.application-groups"] as? [String]
                 == ["group.com.ars-tools.Forte", "group.com.ars-tools.Extra"]
         )
 
@@ -727,7 +756,7 @@ struct ToolsAndPipelinesTests {
         #expect(pbx.contains("com.apple.product-type.xpc-service"))
         #expect(pbx.contains("AD_HOC_CODE_SIGNING_ALLOWED"))
 
-        // Verify Mac Catalyst variant generation (without XPC)
+        // Verify Mac Catalyst variant generation (without XPC) also strips `application-groups` when ad-hoc
         var catalystDesc = description
         catalystDesc.targets.removeLast()
         catalystDesc.buildPlatform = .macCatalyst
@@ -736,12 +765,68 @@ struct ToolsAndPipelinesTests {
             description: catalystDesc,
             outputDirectoryURL: tempDir.appendingPathComponent("out-catalyst", isDirectory: true)
         )
+        let catalystJobDir = catalystGen.projectURL.deletingLastPathComponent()
+        #expect(!FileManager.default.fileExists(atPath: catalystJobDir.appendingPathComponent("0-Entitlements.plist").path))
+        let catalystAUEnt = try loadPlist(catalystJobDir.appendingPathComponent("1-Entitlements.plist"))
+        #expect(catalystAUEnt["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(catalystAUEnt["com.apple.security.application-groups"] == nil)
         let catalystPBX = try String(
             contentsOf: catalystGen.projectURL.appendingPathComponent("project.pbxproj"),
             encoding: .utf8
         )
         #expect(catalystPBX.contains("<key>SUPPORTS_MACCATALYST</key>"))
         #expect(catalystPBX.contains("<key>DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER</key>"))
+    }
+
+    @Test("XcodeBuildTool.buildGeneratedProject passes -allowProvisioningUpdates only when teamID is set")
+    func buildGeneratedProjectProvisioningUpdatesFlag() async throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("xcode-build-gen-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        func makeStubGenerated(name: String, teamID: TeamIdentifier?) throws -> (URL, SwiftPMGeneratedProject) {
+            let workDir = tempDir.appendingPathComponent(name, isDirectory: true)
+            let jobDir = workDir.appendingPathComponent("SwiftPMProject-Test", isDirectory: true)
+            let projURL = jobDir.appendingPathComponent("Bundler.xcodeproj", isDirectory: true)
+            let appContents = jobDir.appendingPathComponent("Products/Demo.app/Contents", isDirectory: true)
+            try fm.createDirectory(at: projURL, withIntermediateDirectories: true)
+            try fm.createDirectory(at: appContents, withIntermediateDirectories: true)
+            try makePlist(["CFBundleIdentifier": "tools.ars.demo"]).write(
+                to: appContents.appendingPathComponent("Info.plist")
+            )
+            let generated = SwiftPMGeneratedProject(
+                projectURL: projURL,
+                schemeName: "Bundler",
+                appName: "Demo",
+                targetNames: ["Demo"],
+                bundleIdentifiers: ["Demo": "tools.ars.demo"],
+                buildPlatform: .macOS,
+                teamID: teamID
+            )
+            return (workDir, generated)
+        }
+
+        let mock = MockCommandExecutor()
+        let xcode = XcodeBuildTool(executor: mock)
+
+        let (adHocWork, adHocProject) = try makeStubGenerated(name: "adhoc", teamID: nil)
+        _ = try await xcode.buildGeneratedProject(
+            adHocProject,
+            configuration: "release",
+            workDirectoryURL: adHocWork
+        )
+
+        let (teamWork, teamProject) = try makeStubGenerated(name: "team", teamID: try TeamIdentifier("ABCDE12345"))
+        _ = try await xcode.buildGeneratedProject(
+            teamProject,
+            configuration: "release",
+            workDirectoryURL: teamWork
+        )
+
+        let invocations = await mock.invocations
+        #expect(invocations.count == 2)
+        #expect(!invocations[0].arguments.contains("-allowProvisioningUpdates"))
+        #expect(invocations[1].arguments.contains("-allowProvisioningUpdates"))
     }
 }
 

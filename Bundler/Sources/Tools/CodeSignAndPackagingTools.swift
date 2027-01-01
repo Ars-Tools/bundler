@@ -372,7 +372,8 @@ public struct XcodeBuildTool: Sendable {
         _ generated: SwiftPMGeneratedProject,
         configuration: String,
         workDirectoryURL: URL,
-        workingDirectoryPath: String? = nil
+        workingDirectoryPath: String? = nil,
+        allowProvisioningUpdates: Bool? = nil
     ) async throws -> URL {
         let fm = FileManager.default
         let jobDir = generated.projectURL.deletingLastPathComponent()
@@ -396,7 +397,7 @@ public struct XcodeBuildTool: Sendable {
             generated.buildPlatform.xcodeDestination
         }
 
-        let args: [String] = [
+        var args: [String] = [
             "-project", generated.projectURL.path,
             "-scheme", generated.schemeName,
             "-configuration", buildConfig,
@@ -404,6 +405,11 @@ public struct XcodeBuildTool: Sendable {
             "-skipMacroValidation",
             "-derivedDataPath", workDirectoryURL.appendingPathComponent("DerivedData").path,
             "-clonedSourcePackagesDirPath", workDirectoryURL.appendingPathComponent("SourcePackages").path,
+        ]
+        if allowProvisioningUpdates ?? (generated.teamID != nil) {
+            args.append("-allowProvisioningUpdates")
+        }
+        args += [
             "CONFIGURATION_BUILD_DIR=\(productsDir.path)",
             "build",
         ]
