@@ -409,6 +409,12 @@ public struct XcodeBuildTool: Sendable {
         if allowProvisioningUpdates ?? (generated.teamID != nil) {
             args.append("-allowProvisioningUpdates")
         }
+        if generated.requiresArm64Only {
+            args += [
+                "ARCHS=arm64",
+                "EXCLUDED_ARCHS=x86_64",
+            ]
+        }
         args += [
             "CONFIGURATION_BUILD_DIR=\(productsDir.path)",
             "build",

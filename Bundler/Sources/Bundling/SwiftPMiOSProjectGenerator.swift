@@ -12,6 +12,7 @@ public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
     public var bundleIdentifiers: [String: String]
     public var buildPlatform: BundleBuildPlatform
     public var teamID: TeamIdentifier?
+    public var deploymentTarget: String?
 
     public init(
         projectURL: URL,
@@ -20,7 +21,8 @@ public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
         targetNames: [String],
         bundleIdentifiers: [String: String],
         buildPlatform: BundleBuildPlatform = .iOS,
-        teamID: TeamIdentifier? = nil
+        teamID: TeamIdentifier? = nil,
+        deploymentTarget: String? = nil
     ) {
         self.projectURL = projectURL
         self.schemeName = schemeName
@@ -29,6 +31,16 @@ public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
         self.bundleIdentifiers = bundleIdentifiers
         self.buildPlatform = buildPlatform
         self.teamID = teamID
+        self.deploymentTarget = deploymentTarget
+    }
+
+    /// True when the macOS / Mac Catalyst deployment target targets Apple Silicon exclusively (major >= 27).
+    public var requiresArm64Only: Bool {
+        guard let deploymentTarget else { return false }
+        return SwiftPMiOSProjectGenerator.requiresArm64Only(
+            platform: buildPlatform,
+            deploymentTarget: deploymentTarget
+        )
     }
 }
 
@@ -40,6 +52,20 @@ public struct SwiftPMiOSGeneratedProject: Hashable, Sendable {
 /// requiring `AppleProductTypes` (`.iOSApplication`) or hand-maintained `.xcodeproj` files.
 public struct SwiftPMiOSProjectGenerator: Sendable {
     public init() {}
+
+    /// Returns true when macOS / Mac Catalyst builds must be restricted to `arm64` (deployment target major >= 27).
+    public static func requiresArm64Only(
+        platform: BundleBuildPlatform,
+        deploymentTarget: String
+    ) -> Bool {
+        guard platform == .macOS || platform == .macCatalyst else {
+            return false
+        }
+        guard let major = Int(deploymentTarget.split(separator: ".").first ?? "") else {
+            return false
+        }
+        return major >= 27
+    }
 
     public func generate(
         description: SwiftPMiOSAppDescription,
@@ -364,13 +390,18 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 "CURRENT_PROJECT_VERSION": plist["CFBundleVersion"] as? String ?? "1",
             ]
 
+            let arm64Only = Self.requiresArm64Only(
+                platform: description.buildPlatform,
+                deploymentTarget: description.deploymentTarget
+            )
             switch description.buildPlatform {
             case .macOS:
                 settings["SDKROOT"] = "macosx"
                 settings["SUPPORTED_PLATFORMS"] = "macosx"
                 settings["MACOSX_DEPLOYMENT_TARGET"] = description.deploymentTarget
-                if let major = Int(description.deploymentTarget.split(separator: ".").first ?? ""), major >= 27 {
+                if arm64Only {
                     settings["ARCHS"] = "arm64"
+                    settings["EXCLUDED_ARCHS"] = "x86_64"
                 }
                 if description.configuration.lowercased() == "debug" {
                     settings["ONLY_ACTIVE_ARCH"] = "YES"
@@ -386,8 +417,9 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
                 settings["DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER"] = "NO"
                 settings["TARGETED_DEVICE_FAMILY"] = "1,2"
                 settings["IPHONEOS_DEPLOYMENT_TARGET"] = description.deploymentTarget
-                if let major = Int(description.deploymentTarget.split(separator: ".").first ?? ""), major >= 27 {
+                if arm64Only {
                     settings["ARCHS"] = "arm64"
+                    settings["EXCLUDED_ARCHS"] = "x86_64"
                 }
                 if description.configuration.lowercased() == "debug" {
                     settings["ONLY_ACTIVE_ARCH"] = "YES"
@@ -578,7 +610,8 @@ public struct SwiftPMiOSProjectGenerator: Sendable {
             targetNames: description.targets.map(\.productName),
             bundleIdentifiers: bundleIdentifiers,
             buildPlatform: description.buildPlatform,
-            teamID: teamID
+            teamID: teamID,
+            deploymentTarget: description.deploymentTarget
         )
     }
 

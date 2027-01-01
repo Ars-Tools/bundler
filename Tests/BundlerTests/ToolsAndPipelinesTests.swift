@@ -828,6 +828,67 @@ struct ToolsAndPipelinesTests {
         #expect(!invocations[0].arguments.contains("-allowProvisioningUpdates"))
         #expect(invocations[1].arguments.contains("-allowProvisioningUpdates"))
     }
+
+    @Test("XcodeBuildTool.buildGeneratedProject passes ARCHS=arm64 & EXCLUDED_ARCHS=x86_64 for macOS/Catalyst 27+")
+    func buildGeneratedProjectArm64OnlyFlag() async throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("xcode-build-arm64-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        func makeStubGenerated(
+            name: String,
+            platform: BundleBuildPlatform,
+            deploymentTarget: String
+        ) throws -> (URL, SwiftPMGeneratedProject) {
+            let workDir = tempDir.appendingPathComponent(name, isDirectory: true)
+            let jobDir = workDir.appendingPathComponent("SwiftPMProject-Test", isDirectory: true)
+            let projURL = jobDir.appendingPathComponent("Bundler.xcodeproj", isDirectory: true)
+            let plistParent = (platform == .macOS || platform == .macCatalyst)
+                ? jobDir.appendingPathComponent("Products/Demo.app/Contents", isDirectory: true)
+                : jobDir.appendingPathComponent("Products/Demo.app", isDirectory: true)
+            try fm.createDirectory(at: projURL, withIntermediateDirectories: true)
+            try fm.createDirectory(at: plistParent, withIntermediateDirectories: true)
+            try makePlist(["CFBundleIdentifier": "tools.ars.demo"]).write(
+                to: plistParent.appendingPathComponent("Info.plist")
+            )
+            let generated = SwiftPMGeneratedProject(
+                projectURL: projURL,
+                schemeName: "Bundler",
+                appName: "Demo",
+                targetNames: ["Demo"],
+                bundleIdentifiers: ["Demo": "tools.ars.demo"],
+                buildPlatform: platform,
+                deploymentTarget: deploymentTarget
+            )
+            return (workDir, generated)
+        }
+
+        let mock = MockCommandExecutor()
+        let xcode = XcodeBuildTool(executor: mock)
+
+        let cases: [(String, BundleBuildPlatform, String, Bool)] = [
+            ("macos-27", .macOS, "27.0", true),
+            ("catalyst-27", .macCatalyst, "27.0", true),
+            ("macos-15", .macOS, "15.0", false),
+            ("ios-27", .iOS, "27.0", false),
+        ]
+        for (name, platform, target, expectArm64) in cases {
+            let (workDir, project) = try makeStubGenerated(name: name, platform: platform, deploymentTarget: target)
+            #expect(project.requiresArm64Only == expectArm64)
+            _ = try await xcode.buildGeneratedProject(
+                project,
+                configuration: "release",
+                workDirectoryURL: workDir
+            )
+        }
+
+        let invocations = await mock.invocations
+        #expect(invocations.count == 4)
+        for (idx, (_, _, _, expectArm64)) in cases.enumerated() {
+            #expect(invocations[idx].arguments.contains("ARCHS=arm64") == expectArm64)
+            #expect(invocations[idx].arguments.contains("EXCLUDED_ARCHS=x86_64") == expectArm64)
+        }
+    }
 }
 
 private func makePlist(_ dictionary: [String: Any]) throws -> Data {

@@ -363,6 +363,9 @@ public struct ReleasePipeline: Sendable {
 
             let configuration = description.configuration.lowercased() == "debug" ? "Debug" : "Release"
             let useCustomDestination = description.buildPlatform == .macCatalyst || description.buildPlatform == .iOSSimulator
+            let archiveBuildSettings: [String: String] = generated.requiresArm64Only
+                ? ["ARCHS": "arm64", "EXCLUDED_ARCHS": "x86_64"]
+                : [:]
             try await xcodeBuild.archive(
                 XcodeBuildTool.ArchiveRequest(
                     scheme: generated.schemeName,
@@ -376,6 +379,7 @@ public struct ReleasePipeline: Sendable {
                     derivedDataPath: outputDirURL.appendingPathComponent("DerivedData", isDirectory: true).path,
                     clonedSourcePackagesDirPath: outputDirURL.appendingPathComponent("SourcePackages", isDirectory: true).path,
                     authentication: request.credentials,
+                    buildSettings: archiveBuildSettings,
                     destinationOverride: useCustomDestination ? description.buildPlatform.xcodeDestination : nil,
                     skipMacroValidation: true
                 )
